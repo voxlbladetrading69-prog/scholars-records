@@ -268,12 +268,11 @@ Defaults chosen (the spec did not settle these):
 - Resubmitting after a rejection carries the user's remaining verification documents over to the new request.
 - Sharing and privacy preferences are not built. The spec names the feature but not what it contains, so the tile still says "Coming soon".
 
-Open question:
-- A name correction updates the record but not the sign-up name in the profile. Staff lists and the greeting still show the sign-up name. Should an applied name correction also update it?
+- Changing first or last name in an approved record also updates the sign-up name, so the greeting and Staff lists match. This applies to an applied correction and to a Staff direct edit (confirmed by the user).
 
 ### Phase 5 test results (November 28)
 
-- Data rights and maintenance: 113/113 API checks pass, covering the plan's "done when" scenario.
+- Data rights and maintenance: 117/117 API checks pass, covering the plan's "done when" scenario.
   - Each request type runs end to end: correction applied and declined, email change, data copy with download and expiry, deletion declined and then completed.
   - The deleted test account leaves no personal data. Every public table was scanned for a unique marker in its name, address, file names and free text, and for its email and student ID. Storage was listed, and the Dev Outbox was checked.
   - Also covered: the former-Staff case, document retention and unsent uploads, audit views, and settings.

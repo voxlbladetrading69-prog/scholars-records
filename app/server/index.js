@@ -602,6 +602,15 @@ function recordView(row) {
   };
 }
 
+/**
+ * Keeps the sign-up name (shown in the greeting and Staff lists) in step with the official record
+ * after Staff change a name in an approved record, through a correction or a direct edit.
+ */
+async function syncProfileName(client, userId, record) {
+  if (!record?.firstName || !record?.lastName) return;
+  await client.query('update public.user_profiles set first_name = $2, last_name = $3, updated_at = now() where user_id = $1 and (first_name, last_name) is distinct from ($2, $3)', [userId, record.firstName, record.lastName]);
+}
+
 const UPSERT_RECORD_SQL = `
   insert into public.user_records (user_id, first_name, middle_name, last_name, name_suffix, former_or_maiden_name, date_of_birth, student_alumni_id, academic_status, college_department_program, year_admitted, graduation_year, mobile_number, current_address, alternate_email, draft_saved_at)
   values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,now())
@@ -1040,6 +1049,7 @@ app.put('/api/staff/records/:userId', requireDb, requireAuth, requirePermission(
       const params = [req.params.userId, ...changed.map((key) => merged[key])];
       const sets = changed.map((key, index) => `${STAFF_EDITABLE_COLUMNS[key]} = $${index + 2}`);
       const updated = await client.query(`update public.user_records set ${sets.join(', ')}, updated_at = now() where user_id = $1 returning *`, params);
+      if (changed.some((key) => ['firstName', 'lastName'].includes(key))) await syncProfileName(client, req.params.userId, merged);
       // Field names and the reason are logged; old and new values are not, so the log holds no extra personal data.
       await audit(client, { actorUserId: req.user.id, action: 'record_edited_by_staff', targetType: 'user', targetId: req.params.userId, metadata: { fields: changed, reason } });
       return { record: updated.rows[0], changed };
@@ -1883,6 +1893,7 @@ app.post('/api/staff/account-requests/:id/correction', requireDb, requireAuth, r
         if (formatError) throw new HttpError(409, formatError);
         const { column } = CORRECTION_FIELDS[details.field];
         await client.query(`update public.user_records set ${column} = $2, updated_at = now() where user_id = $1`, [request.user_id, merged[details.field]]);
+        if (['firstName', 'lastName'].includes(details.field)) await syncProfileName(client, request.user_id, merged);
         const oldValue = current[details.field] === null ? null : String(current[details.field]);
         await client.query('update public.correction_details set old_value = $2 where request_id = $1', [request.id, oldValue]);
         await decideRequest(client, request, req.user.id, 'applied', reason);
