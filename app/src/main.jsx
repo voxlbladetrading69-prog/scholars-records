@@ -37,7 +37,7 @@ async function api(path, options = {}) {
   const response = await fetch(`${API}${path}`, {
     credentials: 'include',
     ...options,
-    headers: { 'Content-Type': 'application/json', ...(options.headers || {}) }
+    headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'ScholarsRecords', ...(options.headers || {}) }
   });
   const data = await response.json().catch(() => ({}));
   if (!response.ok) {
@@ -444,7 +444,7 @@ function DocumentsSection({ setMessage }) {
       const response = await fetch(`${API}/records/me/documents`, {
         method: 'POST',
         credentials: 'include',
-        headers: { 'Content-Type': file.type, 'X-Document-Type': documentType, 'X-Filename': encodeURIComponent(file.name) },
+        headers: { 'Content-Type': file.type, 'X-Document-Type': documentType, 'X-Filename': encodeURIComponent(file.name), 'X-Requested-With': 'ScholarsRecords' },
         body: file
       });
       const result = await response.json().catch(() => ({}));
@@ -946,6 +946,7 @@ function recordRows(record) {
 function RequestDetail({ requestId, currentUser, onClose, onChanged, setMessage }) {
   const [detail, setDetail] = useState(null);
   const [reason, setReason] = useState('');
+  const [suspendToo, setSuspendToo] = useState(false);
   const [busy, setBusy] = useState(false);
 
   const load = useCallback(async () => {
@@ -1030,9 +1031,12 @@ function RequestDetail({ requestId, currentUser, onClose, onChanged, setMessage 
           </div>
         )}
         {revocable && (
-          <div className="button-row">
-            <button type="button" className="danger" disabled={busy || !reason.trim()} onClick={() => act(`/staff/account-requests/${request.id}/revoke`, { reason })}>Revoke approval</button>
-          </div>
+          <>
+            <label className="check small"><input type="checkbox" checked={suspendToo} onChange={(e) => setSuspendToo(e.target.checked)} /> Also suspend the account (serious cases, for example a fraudulent document)</label>
+            <div className="button-row">
+              <button type="button" className="danger" disabled={busy || !reason.trim()} onClick={() => act(`/staff/account-requests/${request.id}/revoke`, { reason, suspend: suspendToo })}>Revoke approval</button>
+            </div>
+          </>
         )}
         <div className="block-box">
           {user.resubmission_blocked ? (
@@ -1044,7 +1048,11 @@ function RequestDetail({ requestId, currentUser, onClose, onChanged, setMessage 
             <BlockForm disabled={busy} onBlock={(blockReason) => act(`/staff/users/${user.id}/resubmission-block`, { blocked: true, reason: blockReason })} />
           )}
         </div>
+        {(user.role === 'user' || currentUser.role === 'super_admin') && user.role !== 'super_admin' && (
+          <div className="block-box"><SuspendControl userId={user.id} accountStatus={user.account_status} suspensionReason={user.suspension_reason} onDone={() => { load(); onChanged(); }} setMessage={setMessage} /></div>
+        )}
       </div>
+      <InternalNotes requestId={request.id} notes={detail.notes} onAdded={load} setMessage={setMessage} />
       <AuditHistory path={`/staff/audit/requests/account_request/${request.id}`} currentUser={currentUser} setMessage={setMessage} />
     </section>
   );
@@ -1088,6 +1096,64 @@ function DocumentViewer({ documents, canView, setMessage }) {
         </li>
       ))}
     </ul>
+  );
+}
+
+/** Suspend or reactivate an account (Final Draft, Sections 4.1 and 5.7). The server decides who may do it. */
+function SuspendControl({ userId, accountStatus, suspensionReason, onDone, setMessage }) {
+  const [open, setOpen] = useState(false);
+  const [reason, setReason] = useState('');
+  const [busy, setBusy] = useState(false);
+  async function run(path, body, confirmText) {
+    if (confirmText && !window.confirm(confirmText)) return;
+    setBusy(true);
+    try { setMessage((await post(path, body)).message); setOpen(false); setReason(''); onDone?.(); }
+    catch (error) { setMessage(error.message); }
+    finally { setBusy(false); }
+  }
+  if (accountStatus === 'deactivated') return null;
+  if (accountStatus === 'suspended') {
+    return (
+      <div className="suspend-box">
+        <p className="muted"><Pill tone="bad">Suspended</Pill> {suspensionReason}</p>
+        <button type="button" className="secondary" disabled={busy} onClick={() => run(`/staff/users/${userId}/reactivate`, {}, 'Reactivate this account? The person can log in again.')}>Reactivate account</button>
+      </div>
+    );
+  }
+  if (!open) return <button type="button" className="link-button" onClick={() => setOpen(true)}>Suspend this account…</button>;
+  return (
+    <div className="form inset">
+      <label>Reason for suspending (shown to the person when they try to log in)<textarea value={reason} onChange={(e) => setReason(e.target.value)} maxLength={1000} /></label>
+      <div className="button-row">
+        <button type="button" className="danger" disabled={busy || !reason.trim()} onClick={() => run(`/staff/users/${userId}/suspend`, { reason }, 'Suspend this account? The person is logged out everywhere at once.')}>Suspend account</button>
+        <button type="button" className="secondary" onClick={() => setOpen(false)}>Cancel</button>
+      </div>
+    </div>
+  );
+}
+
+/** Staff-only notes on an account request. Users never see them. */
+function InternalNotes({ requestId, notes = [], onAdded, setMessage }) {
+  const [body, setBody] = useState('');
+  const [busy, setBusy] = useState(false);
+  async function add() {
+    setBusy(true);
+    try { setMessage((await post(`/staff/account-requests/${requestId}/notes`, { body })).message); setBody(''); onAdded?.(); }
+    catch (error) { setMessage(error.message); }
+    finally { setBusy(false); }
+  }
+  return (
+    <div className="notes-box">
+      <h3>Internal notes <small className="muted">Staff only, never shown to the user</small></h3>
+      {notes.length > 0 && (
+        <ol className="timeline-list">
+          {notes.map((note) => <li key={note.id}><strong className="note-body">{note.body}</strong><small>{formatDate(note.created_at)} · {note.author || 'Former staff'}</small></li>)}
+        </ol>
+      )}
+      <label className="sr-only" htmlFor={`note-${requestId}`}>New internal note</label>
+      <textarea id={`note-${requestId}`} value={body} onChange={(e) => setBody(e.target.value)} maxLength={2000} placeholder="Add a note for other Staff…" />
+      <div className="button-row"><button type="button" className="secondary" disabled={busy || !body.trim()} onClick={add}>Add note</button></div>
+    </div>
   );
 }
 
@@ -1715,6 +1781,7 @@ function RecordLookupDetail({ userId, currentUser, onClose, setMessage }) {
           <p className="muted">{user.email} · last updated {formatDate(record.updatedAt)}</p>
         </div>
         <div className="button-row">
+          {user.accountStatus === 'suspended' && <Pill tone="bad">Suspended</Pill>}
           <Pill tone={statusTone(user.recordStatus)}>{RECORD_STATUS_LABELS[user.recordStatus] || user.recordStatus}</Pill>
           <button type="button" className="secondary" onClick={onClose}>Back to results</button>
         </div>
@@ -1731,6 +1798,9 @@ function RecordLookupDetail({ userId, currentUser, onClose, setMessage }) {
       </div>
       {canEdit && !editing && <div className="actions"><button type="button" className="secondary" onClick={() => setEditing(true)}>Edit record</button></div>}
       {canEdit && editing && <RecordEditForm userId={userId} record={record} setMessage={setMessage} onCancel={() => setEditing(false)} onSaved={() => { setEditing(false); load(); }} />}
+      {(currentUser.role === 'super_admin' || (currentUser.permissions?.accountRequests && user.role === 'user')) && user.role !== 'super_admin' && (
+        <div className="actions"><SuspendControl userId={user.id} accountStatus={user.accountStatus} suspensionReason={user.suspensionReason} onDone={load} setMessage={setMessage} /></div>
+      )}
       <AuditHistory path={`/staff/audit/users/${userId}`} currentUser={currentUser} setMessage={setMessage} />
     </section>
   );
@@ -1861,7 +1931,7 @@ function StaffAccountsPanel({ currentUser, setMessage }) {
             <div className="list-row">
               <span>
                 <strong>{account.firstName} {account.lastName} · {account.email}</strong>
-                <small>{ROLE_LABELS[account.role]}{account.positionTitle ? ` · ${account.positionTitle}` : ''}{account.role === 'staff' ? ` · ${PERMISSIONS.filter((p) => account.permissions[p.key]).map((p) => p.label).join(', ') || 'no permissions'}` : ''}</small>
+                <small>{ROLE_LABELS[account.role]}{account.accountStatus === 'suspended' ? ' · SUSPENDED' : ''}{account.positionTitle ? ` · ${account.positionTitle}` : ''}{account.role === 'staff' ? ` · ${PERMISSIONS.filter((p) => account.permissions[p.key]).map((p) => p.label).join(', ') || 'no permissions'}` : ''}</small>
               </span>
               {account.role === 'staff' && account.id !== currentUser.id && (
                 <span className="button-row">
@@ -1870,6 +1940,7 @@ function StaffAccountsPanel({ currentUser, setMessage }) {
                 </span>
               )}
             </div>
+            {account.role === 'staff' && account.id !== currentUser.id && <div className="inset"><SuspendControl userId={account.id} accountStatus={account.accountStatus} onDone={load} setMessage={setMessage} /></div>}
             {editing === account.id && (
               <div className="form inset">
                 <PermissionPicker value={editPermissions} onChange={setEditPermissions} />
@@ -1919,7 +1990,7 @@ async function uploadDocument(file, documentType, purpose) {
   const response = await fetch(`${API}/records/me/documents`, {
     method: 'POST',
     credentials: 'include',
-    headers: { 'Content-Type': file.type, 'X-Document-Type': documentType, 'X-Filename': encodeURIComponent(file.name), 'X-Document-Purpose': purpose },
+    headers: { 'Content-Type': file.type, 'X-Document-Type': documentType, 'X-Filename': encodeURIComponent(file.name), 'X-Document-Purpose': purpose, 'X-Requested-With': 'ScholarsRecords' },
     body: file
   });
   const result = await response.json().catch(() => ({}));
@@ -2274,6 +2345,7 @@ function AccountRequestDetail({ requestId, currentUser, onClose, onChanged, setM
           )}
         </div>
       )}
+      {!deleted && <InternalNotes requestId={request.id} notes={detail.notes} onAdded={load} setMessage={setMessage} />}
       <AuditHistory path={`/staff/audit/requests/account_request/${request.id}`} currentUser={currentUser} setMessage={setMessage} />
     </section>
   );

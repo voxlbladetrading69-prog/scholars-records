@@ -46,6 +46,36 @@ const pool = process.env.DATABASE_URL
 
 const app = express();
 app.use(cors({ origin: clientOrigin, credentials: true }));
+
+// Security baseline (Final Draft, Section 14). In production the app sits behind an HTTPS proxy.
+if (nodeEnv === 'production') app.set('trust proxy', 1);
+app.use((req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'DENY');
+  res.setHeader('Referrer-Policy', 'no-referrer');
+  res.setHeader('Cache-Control', 'no-store');
+  if (nodeEnv === 'production') {
+    if (!req.secure) return res.status(403).json({ error: 'HTTPS is required.' });
+    res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+  }
+  next();
+});
+
+/**
+ * CSRF protection. Every state-changing API request must carry a custom header, which another site cannot
+ * add without passing a CORS preflight (only the app's own origin passes), and, when the browser sends an
+ * Origin, it must be the app's own. Session cookies are also SameSite=Lax and HttpOnly.
+ */
+const CSRF_HEADER_VALUE = 'ScholarsRecords';
+app.use('/api', (req, res, next) => {
+  if (['GET', 'HEAD', 'OPTIONS'].includes(req.method)) return next();
+  const origin = req.headers.origin;
+  if ((origin && origin !== clientOrigin) || req.headers['x-requested-with'] !== CSRF_HEADER_VALUE) {
+    return res.status(403).json({ error: 'This request was blocked because it did not come from the Scholars Records app.', code: 'CSRF_BLOCKED' });
+  }
+  next();
+});
+
 app.use(express.json({ limit: '1mb' }));
 
 /* ------------------------------------------------------------------ helpers */
@@ -241,6 +271,9 @@ async function bootstrapSuperAdminIfEligible(client, userId) {
   if (!user || user.role !== 'user' || user.email !== superAdminEmail || user.account_status !== 'active' || !user.email_verified_at) return false;
   const existing = await client.query("select 1 from public.users where role = 'super_admin' and account_status <> 'deactivated' limit 1");
   if (existing.rowCount) return false;
+  // Only once, ever (Final Draft, Section 19): an earlier bootstrap, even of an account since removed, blocks another.
+  const before = await client.query("select 1 from public.audit_logs where action = 'super_admin_bootstrap' limit 1");
+  if (before.rowCount) return false;
   await client.query("update public.users set role = 'super_admin', updated_at = now() where id = $1", [userId]);
   await audit(client, { action: 'super_admin_bootstrap', targetType: 'user', targetId: userId, metadata: { source: 'SUPER_ADMIN_EMAIL' } });
   return true;
@@ -329,7 +362,7 @@ function documentView(row) {
 
 /* ------------------------------------------------------------------ system */
 
-app.get('/api/health', async (_req, res) => res.json({ application: 'ok', phase: 5, email: { mode: emailMode, simulated: emailMode === 'simulated' }, database: await databaseStatus(), storage: { configured: storageConfigured, bucket: documentsBucket }, nodeEnv, timestamp: new Date().toISOString() }));
+app.get('/api/health', async (_req, res) => res.json({ application: 'ok', phase: 6, email: { mode: emailMode, simulated: emailMode === 'simulated' }, database: await databaseStatus(), storage: { configured: storageConfigured, bucket: documentsBucket }, nodeEnv, timestamp: new Date().toISOString() }));
 
 app.get('/api/phase0/dev-outbox', async (_req, res) => {
   if (emailMode !== 'simulated') return res.status(404).json({ error: 'Dev Outbox is disabled.' });
@@ -407,10 +440,11 @@ app.post('/api/auth/login', requireDb, async (req, res, next) => {
   const email = normalizeEmail(req.body?.email);
   const password = String(req.body?.password || '');
   try {
-    const found = await pool.query('select id, password_hash, account_status from public.users where email = $1', [email]);
+    const found = await pool.query('select id, password_hash, account_status, suspension_reason from public.users where email = $1', [email]);
     if (!found.rowCount || !verifyPassword(password, found.rows[0].password_hash)) return res.status(401).json({ error: 'Email or password is incorrect.' });
     const { id: userId, account_status: accountStatus } = found.rows[0];
     if (accountStatus === 'unverified_email') return res.status(403).json({ error: 'Please verify your email first.', code: 'EMAIL_NOT_VERIFIED' });
+    if (accountStatus === 'suspended') return res.status(403).json({ error: `This account is suspended${found.rows[0].suspension_reason ? `: ${found.rows[0].suspension_reason}` : ''}. Contact the Registrar / Alumni Office.`, code: 'ACCOUNT_SUSPENDED' });
     if (accountStatus !== 'active') return res.status(403).json({ error: 'This account is not active.' });
     const { user, session } = await withTransaction(async (client) => {
       // Covers the case where the bootstrap email belongs to an account that was verified earlier.
@@ -591,7 +625,7 @@ function recordView(row) {
   return {
     id: row.id, userId: row.user_id, firstName: row.first_name, middleName: row.middle_name,
     lastName: row.last_name, nameSuffix: row.name_suffix, formerOrMaidenName: row.former_or_maiden_name,
-    dateOfBirth: row.date_of_birth ? new Date(row.date_of_birth).toISOString().slice(0, 10) : null,
+    dateOfBirth: row.date_of_birth ? isoDate(row.date_of_birth) : null,
     studentAlumniId: row.student_alumni_id,
     academicStatus: row.academic_status, collegeDepartmentProgram: row.college_department_program,
     yearAdmitted: row.year_admitted, graduationYear: row.graduation_year,
@@ -865,7 +899,10 @@ app.get('/api/staff/account-requests/:id', requireDb, requireAuth, requirePermis
     const detail = await withTransaction(async (client) => {
       const request = (await loadAccountRequest(client, req.params.id, req.user.id));
       const full = (await client.query(`${ACCOUNT_REQUEST_SELECT} where ar.id = $1`, [request.id])).rows[0];
-      const user = (await client.query('select u.id, u.email, u.role, u.account_status, u.record_status, u.resubmission_blocked, u.resubmission_block_reason, p.first_name, p.last_name from public.users u left join public.user_profiles p on p.user_id = u.id where u.id = $1', [request.user_id])).rows[0];
+      const user = (await client.query('select u.id, u.email, u.role, u.account_status, u.suspension_reason, u.record_status, u.resubmission_blocked, u.resubmission_block_reason, p.first_name, p.last_name from public.users u left join public.user_profiles p on p.user_id = u.id where u.id = $1', [request.user_id])).rows[0];
+      const notes = await client.query(`select n.id, n.body, n.created_at, ${STAFF_NAME_SQL('')} as author
+        from public.account_request_notes n left join public.users u on u.id = n.author_id left join public.user_profiles p on p.user_id = n.author_id
+        where n.request_id = $1 order by n.created_at, n.id`, [request.id]);
       const record = (await client.query('select * from public.user_records where user_id = $1', [request.user_id])).rows[0];
       const events = await client.query(`select e.from_status, e.to_status, e.reason, e.created_at, ${STAFF_NAME_SQL('')} as actor
         from public.account_request_events e left join public.users u on u.id = e.actor_user_id left join public.user_profiles p on p.user_id = u.id
@@ -878,7 +915,7 @@ app.get('/api/staff/account-requests/:id', requireDb, requireAuth, requirePermis
       }
       const blockers = request.request_type === 'deletion' && OPEN_REVIEW_STATUSES.includes(request.status) ? await deletionBlockers(client, request.user_id) : [];
       await audit(client, { actorUserId: req.user.id, action: 'record_viewed', targetType: 'account_request', targetId: request.id, metadata: { subjectUserId: request.user_id, requestType: request.request_type } });
-      return { request, user, record: recordView(record), events: events.rows, documents: (documents?.rows || []).map(documentView), correction: userRequestView(full, []).correction, blockers };
+      return { request, user, record: recordView(record), events: events.rows, documents: (documents?.rows || []).map(documentView), correction: userRequestView(full, []).correction, blockers, notes: notes.rows };
     });
     res.json(detail);
   } catch (error) { next(error); }
@@ -919,6 +956,7 @@ app.post('/api/staff/account-requests/:id/decision', requireDb, requireAuth, req
 
 app.post('/api/staff/account-requests/:id/revoke', requireDb, requireAuth, requirePermission('account_requests'), async (req, res, next) => {
   const reason = cleanText(req.body?.reason, 1000);
+  const suspend = req.body?.suspend === true;
   if (!reason) return res.status(400).json({ error: 'A reason is required to revoke an approval.' });
   try {
     await withTransaction(async (client) => {
@@ -929,9 +967,10 @@ app.post('/api/staff/account-requests/:id/revoke', requireDb, requireAuth, requi
       await client.query("insert into public.account_request_events (request_id, actor_user_id, from_status, to_status, reason) values ($1,$2,'approved','under_review',$3)", [request.id, req.user.id, reason]);
       await client.query("update public.users set record_status='under_review', updated_at=now() where id=$1", [request.user_id]);
       await client.query('update public.user_records set approved_at=null, updated_at=now() where user_id=$1', [request.user_id]);
-      await audit(client, { actorUserId: req.user.id, action: 'verification_approval_revoked', targetType: 'account_request', targetId: request.id, metadata: { reason } });
+      await audit(client, { actorUserId: req.user.id, action: 'verification_approval_revoked', targetType: 'account_request', targetId: request.id, metadata: { reason, suspended: suspend } });
+      if (suspend) await suspendAccount(client, request.user_id, req.user, reason);
     });
-    res.json({ message: 'Approval revoked. The record is back under review.' });
+    res.json({ message: suspend ? 'Approval revoked and the account suspended.' : 'Approval revoked. The record is back under review.' });
   } catch (error) { next(error); }
 });
 
@@ -963,6 +1002,68 @@ app.post('/api/staff/users/:userId/resubmission-block', requireDb, requireAuth, 
       await audit(client, { actorUserId: req.user.id, action: blocked ? 'resubmission_blocked' : 'resubmission_unblocked', targetType: 'user', targetId: req.params.userId, metadata: { reason } });
     });
     res.json({ message: blocked ? 'Resubmission blocked.' : 'Resubmission block lifted.' });
+  } catch (error) { next(error); }
+});
+
+/* ---- account suspension (Final Draft, Sections 4.1, 5.7 and 5.8) */
+
+/**
+ * Staff with account_requests can suspend a User account; only a Super Admin can suspend Staff.
+ * Super Admin accounts are never suspended here. Sessions end at once, and a suspended Staff member's
+ * claimed file requests go back to Pending.
+ */
+async function suspendAccount(client, targetId, actor, reason) {
+  const target = (await client.query('select id, role, account_status from public.users where id = $1 for update', [targetId])).rows[0];
+  if (!target) throw new HttpError(404, 'Account not found.');
+  if (target.id === actor.id) throw new HttpError(403, 'You cannot suspend your own account.');
+  if (target.role === 'super_admin') throw new HttpError(403, 'A Super Admin account cannot be suspended.');
+  if (target.role === 'staff' && actor.role !== 'super_admin') throw new HttpError(403, 'Only a Super Admin can suspend a Staff account.');
+  if (target.account_status !== 'active') throw new HttpError(409, 'Only an active account can be suspended.');
+  await client.query("update public.users set account_status = 'suspended', suspension_reason = $2, suspended_at = now(), suspended_by = $3, updated_at = now() where id = $1", [targetId, reason, actor.id]);
+  await client.query('delete from public.auth_sessions where user_id = $1', [targetId]);
+  const returned = target.role === 'staff' ? await releaseClaims(client, targetId, actor.id, 'Staff account suspended') : 0;
+  await audit(client, { actorUserId: actor.id, action: 'account_suspended', targetType: 'user', targetId, metadata: { reason, role: target.role, fileRequestsReturned: returned } });
+  return returned;
+}
+
+app.post('/api/staff/users/:userId/suspend', requireDb, requireAuth, requirePermission('account_requests'), async (req, res, next) => {
+  const reason = cleanText(req.body?.reason, 1000);
+  if (!reason) return res.status(400).json({ error: 'A reason is required to suspend an account.' });
+  try {
+    const returned = await withTransaction((client) => suspendAccount(client, req.params.userId, req.user, reason));
+    res.json({ message: `Account suspended and logged out everywhere.${returned ? ` ${returned} claimed file request${returned === 1 ? '' : 's'} returned to Pending.` : ''}` });
+  } catch (error) { next(error); }
+});
+
+app.post('/api/staff/users/:userId/reactivate', requireDb, requireAuth, requirePermission('account_requests'), async (req, res, next) => {
+  const reason = cleanText(req.body?.reason, 1000);
+  try {
+    await withTransaction(async (client) => {
+      const target = (await client.query('select id, role, account_status from public.users where id = $1 for update', [req.params.userId])).rows[0];
+      if (!target) throw new HttpError(404, 'Account not found.');
+      if (target.id === req.user.id) throw new HttpError(403, 'You cannot reactivate your own account.');
+      if (target.role === 'staff' && req.user.role !== 'super_admin') throw new HttpError(403, 'Only a Super Admin can reactivate a Staff account.');
+      if (target.account_status !== 'suspended') throw new HttpError(409, 'Only a suspended account can be reactivated.');
+      await client.query("update public.users set account_status = 'active', suspension_reason = null, suspended_at = null, suspended_by = null, updated_at = now() where id = $1", [target.id]);
+      await audit(client, { actorUserId: req.user.id, action: 'account_reactivated', targetType: 'user', targetId: target.id, metadata: { reason, role: target.role } });
+    });
+    res.json({ message: 'Account reactivated. The person can log in again.' });
+  } catch (error) { next(error); }
+});
+
+/* ---- internal review notes (Final Draft, Section 12 D): Staff only, never shown to the user */
+
+app.post('/api/staff/account-requests/:id/notes', requireDb, requireAuth, requirePermission('account_requests'), async (req, res, next) => {
+  const body = cleanText(req.body?.body, 2000);
+  if (!body) return res.status(400).json({ error: 'Write the note first.' });
+  try {
+    await withTransaction(async (client) => {
+      const request = await loadAccountRequest(client, req.params.id, req.user.id);
+      await client.query('insert into public.account_request_notes (request_id, author_id, body) values ($1, $2, $3)', [request.id, req.user.id, body]);
+      // The note text stays out of the audit log; it is deleted with the person's data.
+      await audit(client, { actorUserId: req.user.id, action: 'internal_note_added', targetType: 'account_request', targetId: request.id, metadata: { subjectUserId: request.user_id } });
+    });
+    res.status(201).json({ message: 'Internal note added. Only Staff can see it.' });
   } catch (error) { next(error); }
 });
 
@@ -1016,12 +1117,12 @@ app.get('/api/staff/records/:userId', requireDb, requireAuth, requirePermission(
   if (req.params.userId === req.user.id) return res.status(403).json({ error: 'Use My Record to see your own record.' });
   try {
     const detail = await withTransaction(async (client) => {
-      const found = await client.query("select r.*, u.email, u.record_status, u.account_status from public.user_records r join public.users u on u.id = r.user_id where r.user_id = $1 and u.account_status <> 'deactivated'", [req.params.userId]);
+      const found = await client.query("select r.*, u.email, u.role, u.record_status, u.account_status, u.suspension_reason from public.user_records r join public.users u on u.id = r.user_id where r.user_id = $1 and u.account_status <> 'deactivated'", [req.params.userId]);
       if (!found.rowCount) throw new HttpError(404, 'Record not found.');
       const row = found.rows[0];
       const documents = await client.query('select id, document_type, original_filename, content_type, byte_size, uploaded_at, request_id, purpose from public.supporting_documents where user_id = $1 and deleted_at is null order by uploaded_at desc', [row.user_id]);
       await audit(client, { actorUserId: req.user.id, action: 'record_viewed', targetType: 'user', targetId: row.user_id, metadata: { source: 'record_lookup' } });
-      return { user: { id: row.user_id, email: row.email, recordStatus: row.record_status, accountStatus: row.account_status }, record: recordView(row), documents: documents.rows.map(documentView) };
+      return { user: { id: row.user_id, email: row.email, role: row.role, recordStatus: row.record_status, accountStatus: row.account_status, suspensionReason: row.suspension_reason }, record: recordView(row), documents: documents.rows.map(documentView) };
     });
     res.json(detail);
   } catch (error) { next(error); }
@@ -2009,7 +2110,8 @@ async function anonymizeUser(client, userId, { keepRequestId, actorUserId }) {
   const before = (await client.query('select email, pending_email from public.users where id = $1 for update', [userId])).rows[0];
   const docs = await client.query('select storage_path from public.supporting_documents where user_id = $1', [userId]);
   await client.query(`update public.users set email = 'deleted-' || id || '@deleted.invalid', pending_email = null, password_hash = '!deleted',
-    account_status = 'deactivated', role = 'user', resubmission_blocked = false, resubmission_block_reason = null, updated_at = now() where id = $1`, [userId]);
+    account_status = 'deactivated', role = 'user', resubmission_blocked = false, resubmission_block_reason = null,
+    suspension_reason = null, suspended_at = null, suspended_by = null, updated_at = now() where id = $1`, [userId]);
   await client.query("update public.user_profiles set first_name = 'Deleted', last_name = 'user', updated_at = now() where user_id = $1", [userId]);
   await client.query('delete from public.user_records where user_id = $1', [userId]);
   await client.query("update public.supporting_documents set original_filename = 'deleted', deleted_at = coalesce(deleted_at, now()) where user_id = $1", [userId]);
@@ -2027,6 +2129,8 @@ async function anonymizeUser(client, userId, { keepRequestId, actorUserId }) {
   await client.query('delete from public.email_action_tokens where user_id = $1', [userId]);
   await client.query('update public.staff_assignments set position_title = null where user_id = $1', [userId]);
   await client.query('delete from public.audit_personal_details where subject_user_id = $1', [userId]);
+  // Staff notes about the person can hold personal details, so they go too.
+  await client.query('delete from public.account_request_notes where request_id in (select id from public.account_requests where user_id = $1)', [userId]);
   const paths = docs.rows.map((row) => row.storage_path);
   if (paths.length) {
     if (!storageConfigured) throw new HttpError(503, 'Document storage is not configured, so the documents cannot be deleted. Nothing was changed.');

@@ -94,12 +94,13 @@ Run these in Supabase SQL Editor, in order:
 6. `app/db/migrations/006_phase3_file_requests.sql` — executed November 28. File requests, their events, and the `app_settings` table.
 7. `app/db/migrations/007_phase4_announcements_closures.sql` — executed November 28. `announcements` and `office_closure_days`.
 8. `app/db/migrations/008_phase5_data_rights.sql` — executed November 28. Correction details, data exports, the `audit_personal_details` side table, document purpose, two new request statuses, and two new settings. It also moved 54 personal values (registration emails and Staff position titles) out of existing audit entries; see Phase 5 below.
+9. `app/db/migrations/009_phase6_suspension_notes.sql` — executed November 28. Suspension reason, time, and author on `users`, and the `account_request_notes` table for Staff-only notes.
 
 Migrations are additive. Future migrations continue with the next number.
 
 ## Current phase
 
-**Phases 2 to 5 are complete. Next: Phase 6 (testing and demo readiness).**
+**Phases 2 to 6 are complete. Every success measure in Final Draft Section 19 passes with synthetic data. Next: the "at deployment" items in Phases.md.**
 
 ### Phase 2 — User record and verification: complete
 
@@ -283,6 +284,91 @@ Defaults chosen (the spec did not settle these):
   - Staff Account Requests checked with a synthetic Staff account: type filters, "Deleted user" rows, correction detail with its document.
   - The Super Admin Audit Log and System Settings screens build, but have not been clicked through while logged in as a Super Admin.
 
+## Phase 6 — Testing and demo readiness: complete (November 28)
+
+### Built
+
+- **Security baseline (Section 14).**
+  - Headers on every response: `nosniff`, `X-Frame-Options: DENY`, `no-referrer`, `no-store`.
+  - In production: plain HTTP is refused, HSTS is sent, the app trusts one proxy hop for HTTPS, and the session cookie gets `Secure`.
+  - CSRF: every state-changing `/api` request must carry `X-Requested-With: ScholarsRecords`, and its Origin, when sent, must be `CLIENT_ORIGIN`. Otherwise it gets 403 `CSRF_BLOCKED`. The frontend sends the header on every call and upload.
+- **Suspend and reactivate (Sections 4.1, 5.7, 5.8).**
+  - Staff with Account Requests can suspend a User. Only a Super Admin can suspend or reactivate Staff. A Super Admin is never suspended, and no one can suspend themselves.
+  - A reason is required. Sessions end at once, and the person sees the reason at login, but only after a correct password.
+  - A suspended Staff member's claimed file requests go back to Pending.
+  - Revoking an approval has an "Also suspend the account" option.
+  - Controls are in the request detail, Record Lookup (with a Suspended pill), and Staff Accounts.
+- **Internal notes (Section 12 D).**
+  - Staff-only notes on any account request, with author and time. Never shown to the user, and left out of the data copy.
+  - The note text is kept out of the audit log; only "note added" is logged. Notes about a person are erased when their account is deleted.
+  - Staff cannot add notes to their own request.
+- **Super Admin bootstrap is now strictly once.** Besides "no active Super Admin", it now also requires that no `super_admin_bootstrap` entry was ever logged. Before, if the bootstrap account had been removed, a new account with `SUPER_ADMIN_EMAIL` could bootstrap again.
+- **Demo data.** `app/scripts/seed-demo.mjs` creates a demo dataset through the API, so reference numbers, timelines, and audit entries are real:
+  - 3 Staff with different permission sets and 9 Users, all at `@scholars-demo.test`;
+  - records in every verification status (not started, draft, under review with a document and a note, returned, rejected, approved, approved then suspended);
+  - file requests in Pending, Ongoing, Ready for Pickup, Released, and Cancelled;
+  - pending correction, pending and completed data copy, pending deletion;
+  - published, pinned, and draft announcements; full-day, reduced-hours, and draft closure days.
+  - It refuses to run twice, and gives no one the Super Admin role.
+- **Test-data clean-up.** `app/scripts/cleanup-test-data.mjs` reports the automated-test accounts (`@example.test`, or `@scholars-demo.test` with `--demo`) and deletes nothing unless run with `--apply`. It removes their Storage files first, then the accounts, then their Dev Outbox emails. It never touches a Super Admin or the `SUPER_ADMIN_EMAIL` account. As of November 28 it reports 86+ test accounts; nothing has been deleted.
+
+### Fixed during Phase 6
+
+- Date of birth showed one day early everywhere (Record Lookup, the wizard, corrections, the data copy). `pg` returns `date` columns as local-midnight Date objects, and `toISOString()` moved them back a day in UTC. The database values were correct. It now uses the same `isoDate()` helper as Pickup Dates. Since the wizard loads the displayed value, saving a draft could have shifted the stored date by a day each time; only synthetic records exist, so nothing real was affected.
+
+### Phase 6 decisions (November 28)
+
+- Of the spec gaps found, only suspend/reactivate and internal notes were built (the user's choice).
+- Still not built, and they need a decision: promoting Staff to Super Admin, protection against removing the last Super Admin, a confidentiality notice for Staff, and an idle session timeout.
+- CSRF uses a custom header plus an Origin check, not tokens (the user's choice).
+- Test data: the demo seed is added; e2e accounts are kept, with a report-only clean-up script (the user's choice).
+
+### Phase 6 test results (November 28)
+
+`e2e-phase6`: 79/79 pass.
+
+- **Permission matrix.** It covers all 35 permission-guarded routes and all 11 Super Admin routes. Each permission was switched off on its own Staff account, and the server refused every route that needs it. Logged-out requests get 401. A plain User gets 403 on every Staff and Super Admin route. Staff with every permission get 403 on every Super Admin route. A permission switched off takes effect on the very next request.
+- **Security.**
+  - CSRF is blocked without the header and from a foreign Origin, and reads still work.
+  - The security headers are present, and the session cookie is HttpOnly and SameSite=Lax.
+  - JSON bodies over 1 MB get 413.
+  - A second server started with `NODE_ENV=production` refused plain HTTP, sent HSTS over HTTPS, and set a `Secure` cookie.
+  - Uploads: without a session, over 5 MB (413), the wrong type, and content that doesn't match its type are all refused.
+  - The bucket is private: public and unsigned URLs fail. A signed link works at once, the view is logged, and the link stops working after 60 seconds.
+- **Suspension and notes.** The cases above, plus the audit log entries.
+- **Audit and privacy.** Direct SQL `UPDATE` and `DELETE` on `audit_logs` fail. No peer or search routes exist for Users. Announcements need a login and carry no email addresses.
+
+Earlier suites were rerun with the CSRF header:
+
+- 28/28 user flow, 64/64 Staff flow, 63/63 file requests, 117/117 Phase 5.
+- Phase 4 ran 57/58. It is the same test-date overlap as before: 3 leftover pickups instead of 1.
+
+Browser, as demo Staff (Rhea Registrar):
+
+- internal notes list, and adding a note;
+- the suspend form, with its button disabled until a reason is entered;
+- a suspended account in Record Lookup (pill, reason, Reactivate);
+- the corrected date of birth.
+
+### Success measures (Final Draft Section 19), with evidence
+
+| Measure | Evidence |
+|---|---|
+| One login page routes all three roles | `/auth/me` returns user / staff / super_admin from the same login (e2e-phase6); dashboards checked in the browser in earlier phases |
+| Registration always makes a User; no self-elevation | `role` in the sign-up body, the record save, and Staff assignment is ignored (e2e-phase6) |
+| Users maintain their own records; unverified accounts are limited | e2e user flow 28/28; locked features (Phase 2) |
+| Staff verify and maintain records privately | e2e-staff 64/64; no peer or search routes for Users (e2e-phase6) |
+| Every rejection, return, declined correction, discarded file, and revoked approval shows a Staff reason | Reason required by the server and shown in My Requests (e2e-staff, e2e-files, e2e-phase5) |
+| Claimed file requests are exclusive | A second Staff member is refused (e2e-files, e2e-phase6) |
+| File request lifecycle | Every status covered (e2e-files 63/63) |
+| Every request is trackable in My Requests | e2e-files, e2e-phase5 |
+| Super Admins give and remove the Staff role | e2e-staff |
+| Super Admin bootstrap only through `.env`, only once | One `super_admin_bootstrap` entry; no API grants Super Admin; strict once-only check added |
+| Audit entries cannot be edited or deleted | Direct SQL update and delete refused (e2e-phase6) |
+| Documents and records are not exposed publicly | Private bucket, signed links expiring after 60s, permission matrix (e2e-phase6) |
+
+The one measure not covered end to end through the browser is the Super Admin screens. The API side is tested, but no test account has been promoted to Super Admin for a browser session.
+
 ## Review fixes (November 28)
 
 A code review found and fixed these issues:
@@ -311,15 +397,13 @@ A code review found and fixed these issues:
 The prototype is not production-ready. Before deployment, it still requires at least:
 
 - Real transactional email provider and verified sending domain
-- HTTPS and secure production cookies
-- CSRF protection
+- Put the app behind an HTTPS proxy that sets `X-Forwarded-Proto` (the server already refuses plain HTTP and sets `Secure` cookies in production)
 - Login rate limiting and temporary lockouts
 - MFA for Staff and Super Admin accounts
 - Upload validation and malware scanning appropriate to deployment
 - Supabase production security-policy review
 - A least-privilege database role for the app. `DATABASE_URL` currently connects as a role that can change the schema (it ran migration 005 directly), so anyone holding it could drop the append-only audit triggers. The app's role should only read and write its tables and insert into `audit_logs`; migrations run separately with an admin connection.
-- Data-retention and deletion workflows
-- Full success-measure and permission testing with synthetic data
+- Run `node scripts/cleanup-test-data.mjs` (and `--demo`) and review the report before applying, or start from a fresh database
 
 ## Important development rules
 
