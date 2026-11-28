@@ -92,12 +92,13 @@ Run these in Supabase SQL Editor, in order:
 4. `app/db/migrations/004_audit_append_only.sql` — executed (triggers confirmed present November 28). Makes `audit_logs` append-only with triggers that refuse edits, deletes, and truncation.
 5. `app/db/migrations/005_record_draft_nullable.sql` — executed November 28. The live `user_records` table still had NOT NULL on required fields from an earlier version of 003, so saving a partial draft returned a 500.
 6. `app/db/migrations/006_phase3_file_requests.sql` — executed November 28. File requests, their events, and the `app_settings` table.
+7. `app/db/migrations/007_phase4_announcements_closures.sql` — executed November 28. `announcements` and `office_closure_days`.
 
 Migrations are additive. Future migrations continue with the next number.
 
 ## Current phase
 
-**Phases 2 and 3 are complete. Next: Phase 4 (announcements and closure days).** Closure days also finish the Phase 3 Pickup Date rules.
+**Phases 2, 3 and 4 are complete. Next: Phase 5.**
 
 ### Phase 2 — User record and verification: complete
 
@@ -189,13 +190,42 @@ Staff (`file_requests` permission) and Super Admins — File Requests tab:
 
 Daily job: runs inside the Express server 10 seconds after startup and then hourly (idempotent). It marks Ready for Pickup requests Not Collected once today is more than `pickup_window_days` (30) after the Pickup Date, and archives Released / Not Collected / Discarded / Cancelled requests `archive_after_days` (3) after they closed. A late Release clears the archive flag so the request is visible again for a few days.
 
-Not built yet (belongs to Phase 4): blocking published closure days in the Pickup Date picker, and flagging requests whose Pickup Date a new closure day covers.
+Finished in Phase 4: published full-day closures now block Pickup Dates, and requests whose Pickup Date a closure covers are flagged.
 
 ### Phase 3 test results (November 28)
 
 - File request flow: 63/63 API checks pass, covering the plan's "done when" scenario (approved User requests a transcript; one Staff claims it while others see it taken; Ready for Pickup with a valid date; another Staff marks it Released; an untouched request becomes Not Collected after the window, simulated by backdating its Pickup Date) plus permissions, one-open-per-type (including two simultaneous submissions), Pickup Date rules, discard and cancel, unclaim and reassign, Staff removal returning claims, own-request exclusion, archiving, and audit coverage.
 - Phase 2 suites rerun with no regressions: 28/28 user flow, 64/64 Staff flow.
 - Browser: User side checked with a synthetic approved account (Features tile, request form, greyed-out open types, My Requests, Include archived, timelines). The Staff File Requests tab builds but has not been clicked through while logged in as Staff.
+
+## Phase 4 — Announcements and closure days: implemented and tested (November 28)
+
+Migration `007_phase4_announcements_closures.sql` (executed November 28) adds `announcements` and `office_closure_days`, both with RLS on and no browser policies.
+
+Announcements:
+- Staff with the `announcements` permission can create, edit, publish, unpublish, pin/unpin and archive. Users see published announcements on their dashboard, pinned first, newest next (three shown, expandable).
+- All actions are written to the audit log.
+
+Closure days:
+- Staff with the `closure_days` permission can create drafts, edit, publish and cancel. Views: Upcoming, Past, Drafts, Cancelled. Each closure shows how many Pickup Dates it affects.
+- Users see upcoming closures as a list or a month calendar, with office hours and "Affects your pickup" when one covers their Pickup Date.
+- Pickup Dates cannot be set on a published full-day closure (server check, and the date picker hint). The Staff File Requests list and detail flag affected requests, and User pickup reminders show the closure and the next office day.
+
+### Phase 4 decisions (defaults chosen; the spec did not settle these)
+
+- Only full-day closures block Pickup Dates. Reduced-hours closures are shown but do not block.
+- Flags are computed live from published closures. Pickup Dates are never moved automatically; Staff contact the User and change the date.
+- Users see announcements as written by "Registrar / Alumni Office". Staff see the author's name.
+- Unpublishing returns an announcement to draft. Archived announcements are read-only.
+- Deleting a draft closure removes it. A published closure is cancelled with a required reason and stays in the Cancelled view.
+- Past closures can be edited only by a Super Admin. A closure can span at most 60 days.
+- Audience is "all" only; a targeted audience may come later.
+
+### Phase 4 test results (November 28)
+
+- Announcements and closure days: 58/58 API checks pass (permissions, validation, publish/unpublish/pin/archive, user feed ordering, closure views, cancel with reason, Pickup Date blocking, affected-pickup flags, audit coverage).
+- Earlier suites rerun with no regressions: 28/28 user flow, 64/64 Staff flow, 63/63 file requests.
+- Browser: User side checked with a synthetic account (announcements feed, closure list and calendar, Pickup Dates marked on the calendar, phone width with no horizontal scroll). The Staff Announcements and Closure Days tabs build but have not been clicked through while logged in as Staff.
 
 ## Review fixes (November 28)
 

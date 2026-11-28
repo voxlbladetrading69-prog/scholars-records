@@ -663,8 +663,110 @@ function LockedFeatures({ approved, onLockedClick, onOpen }) {
   );
 }
 
-function PickupReminders({ fileRequests, meta }) {
+function closureDates(closure) {
+  return closure.startDate === closure.endDate ? formatDay(closure.startDate) : `${formatDay(closure.startDate)} to ${formatDay(closure.endDate)}`;
+}
+
+function AnnouncementsFeed({ announcements }) {
+  const [expanded, setExpanded] = useState(false);
+  if (!announcements.length) return null;
+  const shown = expanded ? announcements : announcements.slice(0, 3);
+  return (
+    <section className="card">
+      <h2>Announcements</h2>
+      <ul className="announcement-list">
+        {shown.map((item) => (
+          <li key={item.id} className={item.pinned ? 'pinned' : ''}>
+            <div className="announcement-head">
+              <strong>{item.title}</strong>
+              {item.pinned && <Pill tone="neutral">Pinned</Pill>}
+            </div>
+            <p className="announcement-body">{item.body}</p>
+            <small>{item.author} · {formatDate(item.publishedAt)}{item.edited ? ' · edited' : ''}</small>
+          </li>
+        ))}
+      </ul>
+      {announcements.length > 3 && <button type="button" className="link-button" onClick={() => setExpanded(!expanded)}>{expanded ? 'Show fewer' : `Show all ${announcements.length}`}</button>}
+    </section>
+  );
+}
+
+function monthMatrix(year, month) {
+  const first = new Date(year, month, 1);
+  const days = new Date(year, month + 1, 0).getDate();
+  const cells = Array(first.getDay()).fill(null);
+  for (let day = 1; day <= days; day += 1) cells.push(`${year}-${String(month + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`);
+  while (cells.length % 7) cells.push(null);
+  return cells;
+}
+
+function ClosureDaysCard({ data, pickupDates = [] }) {
+  const [mode, setMode] = useState('list');
+  const [year, todayMonth] = data.today.split('-').map(Number);
+  const [cursor, setCursor] = useState({ year, month: todayMonth - 1 });
+  const closureOn = (day) => data.closures.find((closure) => day >= closure.startDate && day <= closure.endDate);
+  const cells = monthMatrix(cursor.year, cursor.month);
+  const monthLabel = new Date(cursor.year, cursor.month, 1).toLocaleDateString(undefined, { month: 'long', year: 'numeric' });
+  const shift = (delta) => setCursor(({ year: y, month: m }) => ({ year: m + delta < 0 ? y - 1 : m + delta > 11 ? y + 1 : y, month: (m + delta + 12) % 12 }));
+
+  return (
+    <section className="card" id="closure-days">
+      <div className="card-heading">
+        <div>
+          <h2>Office closure days</h2>
+          <p className="muted">The Registrar / Alumni Office is open {officeHoursText(data.officeHours)}. Check here before a visit or pickup.</p>
+        </div>
+        <div className="tabs compact" role="tablist">
+          <button type="button" role="tab" aria-selected={mode === 'list'} className={mode === 'list' ? 'tab active' : 'tab'} onClick={() => setMode('list')}>List</button>
+          <button type="button" role="tab" aria-selected={mode === 'calendar'} className={mode === 'calendar' ? 'tab active' : 'tab'} onClick={() => setMode('calendar')}>Calendar</button>
+        </div>
+      </div>
+      {mode === 'list' ? (
+        data.closures.length === 0 ? <p className="empty">No closures are scheduled.</p> : (
+          <ul className="list">
+            {data.closures.map((closure) => {
+              const hitsPickup = closure.fullDay && pickupDates.some((day) => day >= closure.startDate && day <= closure.endDate);
+              return (
+                <li key={closure.id} className="list-row">
+                  <span>
+                    <strong>{closure.title}</strong>
+                    <small>{closureDates(closure)} · {closure.fullDay ? 'Closed all day' : `Open ${formatClock(closure.openTime)} to ${formatClock(closure.closeTime)} only`}{closure.details ? ` · ${closure.details}` : ''}</small>
+                  </span>
+                  {hitsPickup ? <Pill tone="bad">Affects your pickup</Pill> : <Pill tone={closure.fullDay ? 'warn' : 'neutral'}>{closure.fullDay ? 'Closed' : 'Reduced hours'}</Pill>}
+                </li>
+              );
+            })}
+          </ul>
+        )
+      ) : (
+        <div className="calendar">
+          <div className="calendar-head">
+            <button type="button" className="secondary" onClick={() => shift(-1)} aria-label="Previous month">‹</button>
+            <strong>{monthLabel}</strong>
+            <button type="button" className="secondary" onClick={() => shift(1)} aria-label="Next month">›</button>
+          </div>
+          <div className="calendar-grid" role="grid" aria-label={`Closure days in ${monthLabel}`}>
+            {['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].map((day) => <span key={day} className="calendar-dow" role="columnheader">{day}</span>)}
+            {cells.map((day, index) => {
+              if (!day) return <span key={index} className="calendar-cell empty-cell" />;
+              const closure = closureOn(day);
+              const weekday = new Date(`${day}T00:00:00`).getDay();
+              const officeDay = data.officeHours.days.includes(weekday);
+              const classes = ['calendar-cell', closure ? (closure.fullDay ? 'closed' : 'reduced') : '', !officeDay ? 'weekend' : '', day === data.today ? 'today' : '', pickupDates.includes(day) ? 'pickup' : ''].filter(Boolean).join(' ');
+              const label = `${formatDay(day)}${closure ? `: ${closure.title}${closure.fullDay ? ', closed' : `, open ${formatClock(closure.openTime)} to ${formatClock(closure.closeTime)}`}` : officeDay ? '' : ', office closed (weekend)'}${pickupDates.includes(day) ? ', your Pickup Date' : ''}`;
+              return <span key={day} className={classes} role="gridcell" aria-label={label} title={label}>{Number(day.slice(8))}</span>;
+            })}
+          </div>
+          <p className="calendar-legend small"><span className="swatch closed" /> Closed <span className="swatch reduced" /> Reduced hours <span className="swatch pickup" /> Your Pickup Date</p>
+        </div>
+      )}
+    </section>
+  );
+}
+
+function PickupReminders({ fileRequests, meta, closures = [] }) {
   const ready = fileRequests.filter((request) => request.status === 'ready_for_pickup');
+  const upcoming = closures.slice(0, 3);
   const missed = fileRequests.filter((request) => request.status === 'not_collected' && !request.archived);
   if (!ready.length && !missed.length) return null;
   return (
@@ -674,6 +776,10 @@ function PickupReminders({ fileRequests, meta }) {
           <div>
             <h2>{request.requestTypeLabel} ready for pickup</h2>
             <p>Your file ({request.referenceNumber}) is ready for pickup since {formatDay(request.pickupDate)}. Bring a valid ID to the Registrar / Alumni Office{meta ? `, open ${officeHoursText(meta.officeHours)}` : ''}.</p>
+            {request.pickupClosure && (
+              <p className="prompt-reason"><strong>The office is closed on your Pickup Date</strong> ({request.pickupClosure}). You can pick up your file on the next office day{request.nextOfficeDay ? `, ${formatDay(request.nextOfficeDay)}` : ''}.</p>
+            )}
+            {upcoming.length > 0 && <p className="small">Upcoming closures: {upcoming.map((closure) => `${closure.title} (${closureDates(closure)}${closure.fullDay ? '' : `, open ${formatClock(closure.openTime)}–${formatClock(closure.closeTime)}`})`).join('; ')}.</p>}
           </div>
         </div>
       ))}
@@ -751,6 +857,12 @@ function UserArea({ user, setMessage, showLoginPrompt = false, onLoginPromptShow
   }, [setMessage, includeArchived]);
   useEffect(() => { reload(); }, [reload]);
   useEffect(() => { api('/file-requests/meta').then(setMeta).catch(() => {}); }, []);
+  const [announcements, setAnnouncements] = useState([]);
+  const [closureData, setClosureData] = useState(null);
+  useEffect(() => {
+    api('/announcements').then((data) => setAnnouncements(data.announcements)).catch(() => {});
+    api('/closure-days').then(setClosureData).catch(() => {});
+  }, []);
 
   async function cancelFile(request) {
     if (!window.confirm(`Cancel ${request.referenceNumber}? You can make a new request later.`)) return;
@@ -784,10 +896,12 @@ function UserArea({ user, setMessage, showLoginPrompt = false, onLoginPromptShow
           </div>
         </article>
       </section>
-      <PickupReminders fileRequests={state.fileRequests} meta={meta} />
+      <PickupReminders fileRequests={state.fileRequests} meta={meta} closures={closureData?.closures} />
       {user.role === 'user' && <LockedFeatures approved={approved} onLockedClick={() => setDialogOpen(true)} onOpen={() => document.getElementById('file-request-form')?.scrollIntoView({ behavior: 'smooth', block: 'start' })} />}
+      <AnnouncementsFeed announcements={announcements} />
       {approved && <FileRequestForm meta={meta} fileRequests={state.fileRequests} onCreated={reload} setMessage={setMessage} />}
       <RecordWizard user={user} state={state} reload={reload} setMessage={setMessage} />
+      {closureData && <ClosureDaysCard data={closureData} pickupDates={state.fileRequests.filter((request) => request.status === 'ready_for_pickup').map((request) => request.pickupDate)} />}
       <MyRequests requests={state.requests} fileRequests={state.fileRequests} archivedCount={state.archivedCount} includeArchived={includeArchived} onToggleArchived={setIncludeArchived} onCancelFile={cancelFile} />
     </>
   );
@@ -1038,6 +1152,7 @@ function pickupDateHint(value, meta) {
   if (value < meta.today) return 'That date is in the past.';
   const [year, month, day] = value.split('-').map(Number);
   if (!meta.officeHours.days.includes(new Date(year, month - 1, day).getDay())) return 'The office is closed that day. Choose a weekday.';
+  if (meta.closedDates?.includes(value)) return 'The office is closed that day (published closure). Choose another day.';
   return '';
 }
 
@@ -1046,7 +1161,7 @@ function PickupDateField({ meta, value, onChange, label = 'Pickup Date' }) {
   return (
     <label>{label}
       <input type="date" min={meta?.today} value={value} onChange={(e) => onChange(e.target.value)} aria-invalid={Boolean(hint)} />
-      {hint ? <small className="field-error">{hint}</small> : <small>Office days only ({officeHoursText(meta?.officeHours)}).</small>}
+      {hint ? <small className="field-error">{hint}</small> : <small>Office days only ({officeHoursText(meta?.officeHours)}), not on published closure days.</small>}
     </label>
   );
 }
@@ -1093,6 +1208,7 @@ function FileRequestDetail({ requestId, currentUser, meta, onClose, onChanged, s
           <p className="eyebrow">FILE REQUEST</p>
           <h2>{summary.referenceNumber} · {summary.requestTypeLabel}</h2>
           <p className="muted">Requested {formatDate(summary.createdAt)}{summary.claimedByName ? ` · Claimed by ${summary.claimedByMe ? 'you' : summary.claimedByName}` : ''}{summary.archived ? ' · archived' : ''}</p>
+          {summary.pickupClosure && <p className="message message-bad">The office is closed on the Pickup Date ({summary.pickupClosure}). The user has been told they can come on the next office day; change the date below if needed.</p>}
         </div>
         <div className="button-row">
           <Pill tone={statusTone(status)}>{FILE_STATUS_LABELS[status]}</Pill>
@@ -1247,6 +1363,7 @@ function FileRequestsPanel({ currentUser, setMessage }) {
           </button>
         ))}
       </div>
+      {data.flagged > 0 && <p className="message message-bad">{data.flagged} Ready for Pickup request{data.flagged === 1 ? ' has its' : 's have their'} Pickup Date on a published closure day. Open {data.flagged === 1 ? 'it' : 'them'} from Ready for Pickup to change the date.</p>}
       {view !== 'closed' && <label className="check small"><input type="checkbox" checked={includeArchived} onChange={(e) => setIncludeArchived(e.target.checked)} /> Include archived</label>}
       {data.requests.length === 0 ? <p className="empty">No requests here.</p> : (
         <ul className="list">
@@ -1262,13 +1379,229 @@ function FileRequestsPanel({ currentUser, setMessage }) {
                     {request.archived ? ' · archived' : ''}
                   </small>
                 </span>
-                <Pill tone={statusTone(request.status)}>{FILE_STATUS_LABELS[request.status]}</Pill>
+                <span className="button-row">
+                  {request.pickupClosure && <Pill tone="bad">Closed on Pickup Date</Pill>}
+                  <Pill tone={statusTone(request.status)}>{FILE_STATUS_LABELS[request.status]}</Pill>
+                </span>
               </button>
             </li>
           ))}
         </ul>
       )}
       {currentUser.role === 'super_admin' && <div className="actions"><FileMaintenanceTool setMessage={setMessage} onRan={load} /></div>}
+    </section>
+  );
+}
+
+/* ------------------------------------------------------------------ staff: announcements */
+
+const ANNOUNCEMENT_VIEWS = [{ key: 'published', label: 'Published' }, { key: 'draft', label: 'Drafts' }, { key: 'archived', label: 'Archived' }];
+
+function AnnouncementEditor({ initial, onSaved, onCancel, setMessage }) {
+  const [form, setForm] = useState({ title: initial?.title || '', body: initial?.body || '' });
+  const [busy, setBusy] = useState(false);
+  const editing = Boolean(initial?.id);
+  async function save(publish) {
+    setBusy(true);
+    try {
+      const data = editing
+        ? await api(`/staff/announcements/${initial.id}`, { method: 'PUT', body: JSON.stringify(form) })
+        : await post('/staff/announcements', { ...form, publish });
+      setMessage(data.message);
+      onSaved();
+    } catch (error) { setMessage(error.message); }
+    finally { setBusy(false); }
+  }
+  return (
+    <div className="form inset">
+      <h3>{editing ? 'Edit announcement' : 'New announcement'}</h3>
+      <label>Title<input value={form.title} maxLength={150} onChange={(e) => setForm({ ...form, title: e.target.value })} /></label>
+      <label>Text<textarea className="tall" value={form.body} maxLength={5000} onChange={(e) => setForm({ ...form, body: e.target.value })} /><small>Do not include private information about any person. {form.body.length}/5000</small></label>
+      <div className="button-row">
+        {editing ? (
+          <button type="button" disabled={busy || !form.title.trim() || !form.body.trim()} onClick={() => save(false)}>Save changes</button>
+        ) : (
+          <>
+            <button type="button" disabled={busy || !form.title.trim() || !form.body.trim()} onClick={() => save(true)}>Publish</button>
+            <button type="button" className="secondary" disabled={busy || !form.title.trim() || !form.body.trim()} onClick={() => save(false)}>Save as draft</button>
+          </>
+        )}
+        <button type="button" className="secondary" onClick={onCancel}>Cancel</button>
+      </div>
+    </div>
+  );
+}
+
+function AnnouncementsPanel({ setMessage }) {
+  const [view, setView] = useState('published');
+  const [items, setItems] = useState([]);
+  const [editing, setEditing] = useState(null);
+  const load = useCallback(async () => {
+    try { setItems((await api(`/staff/announcements?view=${view}`)).announcements); }
+    catch (error) { setMessage(error.message); }
+  }, [view, setMessage]);
+  useEffect(() => { load(); }, [load]);
+
+  async function act(item, action) {
+    if (action === 'archive' && !window.confirm(`Archive "${item.title}"? Users will no longer see it, and it cannot be edited afterwards.`)) return;
+    try { setMessage((await post(`/staff/announcements/${item.id}/${action}`)).message); await load(); }
+    catch (error) { setMessage(error.message); await load(); }
+  }
+
+  return (
+    <section className="card">
+      <div className="card-heading">
+        <div><h2>Announcements</h2><p className="muted">Published announcements are shown to every signed-in user, newest first, with pinned ones on top. Users see them as from the Registrar / Alumni Office.</p></div>
+        {editing === null && <button type="button" onClick={() => setEditing({})}>New announcement</button>}
+      </div>
+      {editing !== null && <AnnouncementEditor key={editing.id || 'new'} initial={editing} setMessage={setMessage} onCancel={() => setEditing(null)} onSaved={() => { setEditing(null); load(); }} />}
+      <div className="tabs">
+        {ANNOUNCEMENT_VIEWS.map((item) => <button key={item.key} type="button" className={view === item.key ? 'tab active' : 'tab'} onClick={() => setView(item.key)}>{item.label}</button>)}
+      </div>
+      {items.length === 0 ? <p className="empty">Nothing here.</p> : (
+        <ul className="announcement-list">
+          {items.map((item) => (
+            <li key={item.id} className={item.pinned ? 'pinned' : ''}>
+              <div className="announcement-head">
+                <strong>{item.title}</strong>
+                {item.pinned && <Pill tone="neutral">Pinned</Pill>}
+              </div>
+              <p className="announcement-body">{item.body}</p>
+              <small>By {item.author}{item.editor && item.editor !== item.author ? ` · edited by ${item.editor}` : ''} · {item.publishedAt ? `published ${formatDate(item.publishedAt)}` : `saved ${formatDate(item.updatedAt)}`}{item.edited ? ' · edited' : ''}</small>
+              {item.status !== 'archived' && (
+                <div className="button-row">
+                  <button type="button" className="secondary" onClick={() => setEditing(item)}>Edit</button>
+                  {item.status === 'draft' && <button type="button" onClick={() => act(item, 'publish')}>Publish</button>}
+                  {item.status === 'published' && <button type="button" className="secondary" onClick={() => act(item, item.pinned ? 'unpin' : 'pin')}>{item.pinned ? 'Unpin' : 'Pin to top'}</button>}
+                  {item.status === 'published' && <button type="button" className="secondary" onClick={() => act(item, 'unpublish')}>Unpublish</button>}
+                  <button type="button" className="danger" onClick={() => act(item, 'archive')}>Archive</button>
+                </div>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
+  );
+}
+
+/* ------------------------------------------------------------------ staff: closure days */
+
+const CLOSURE_VIEWS = [{ key: 'upcoming', label: 'Current and upcoming' }, { key: 'draft', label: 'Drafts' }, { key: 'past', label: 'Past' }, { key: 'cancelled', label: 'Cancelled' }];
+const EMPTY_CLOSURE = { title: '', details: '', startDate: '', endDate: '', fullDay: true, openTime: '08:00', closeTime: '12:00' };
+
+function ClosureEditor({ initial, today, onSaved, onCancel, setMessage }) {
+  const [form, setForm] = useState({ ...EMPTY_CLOSURE, ...(initial || {}), details: initial?.details || '', openTime: initial?.openTime || '08:00', closeTime: initial?.closeTime || '12:00' });
+  const [busy, setBusy] = useState(false);
+  const editing = Boolean(initial?.id);
+  const update = (key) => (event) => setForm({ ...form, [key]: event.target.type === 'checkbox' ? event.target.checked : event.target.value });
+  const problem = !form.title.trim() ? 'Enter a title or reason.' : !form.startDate ? 'Choose a start date.' : form.endDate && form.endDate < form.startDate ? 'The end date is before the start date.' : !form.fullDay && form.closeTime <= form.openTime ? 'The closing time must be after the opening time.' : '';
+  async function save(publish) {
+    setBusy(true);
+    try {
+      const body = { ...form, endDate: form.endDate || form.startDate, publish };
+      const data = editing ? await api(`/staff/closure-days/${initial.id}`, { method: 'PUT', body: JSON.stringify(body) }) : await post('/staff/closure-days', body);
+      setMessage(data.message);
+      onSaved();
+    } catch (error) { setMessage(error.message); }
+    finally { setBusy(false); }
+  }
+  return (
+    <div className="form inset">
+      <h3>{editing ? 'Edit closure' : 'New closure'}</h3>
+      <label>Title or reason<input value={form.title} maxLength={150} onChange={update('title')} placeholder="For example, Rizal Day (holiday) or office maintenance" /></label>
+      <div className="form-row">
+        <label>From<input type="date" min={editing ? undefined : today} value={form.startDate} onChange={update('startDate')} /></label>
+        <label>To (leave empty for one day)<input type="date" min={form.startDate || today} value={form.endDate} onChange={update('endDate')} /></label>
+      </div>
+      <label className="check"><input type="checkbox" checked={form.fullDay} onChange={update('fullDay')} /> Closed the whole day</label>
+      {!form.fullDay && (
+        <div className="form-row">
+          <label>Opens at<input type="time" value={form.openTime} onChange={update('openTime')} /></label>
+          <label>Closes at<input type="time" value={form.closeTime} onChange={update('closeTime')} /></label>
+        </div>
+      )}
+      <p className="muted small">{form.fullDay ? 'Full-day closures block Pickup Dates. Existing Pickup Dates are not moved; those requests are flagged in File Requests and the user is told to come on the next office day.' : 'Reduced hours are shown to users but do not block Pickup Dates.'}</p>
+      <label>Details (optional)<textarea value={form.details} maxLength={1000} onChange={update('details')} /></label>
+      {problem && <p className="field-error small">{problem}</p>}
+      <div className="button-row">
+        {editing ? (
+          <button type="button" disabled={busy || Boolean(problem)} onClick={() => save(false)}>Save changes</button>
+        ) : (
+          <>
+            <button type="button" disabled={busy || Boolean(problem)} onClick={() => save(true)}>Publish</button>
+            <button type="button" className="secondary" disabled={busy || Boolean(problem)} onClick={() => save(false)}>Save as draft</button>
+          </>
+        )}
+        <button type="button" className="secondary" onClick={onCancel}>Cancel</button>
+      </div>
+    </div>
+  );
+}
+
+function ClosureDaysPanel({ currentUser, setMessage }) {
+  const [view, setView] = useState('upcoming');
+  const [data, setData] = useState({ closures: [], today: '' });
+  const [editing, setEditing] = useState(null);
+  const [cancelling, setCancelling] = useState(null);
+  const [reason, setReason] = useState('');
+  const load = useCallback(async () => {
+    try { setData(await api(`/staff/closure-days?view=${view}`)); }
+    catch (error) { setMessage(error.message); }
+  }, [view, setMessage]);
+  useEffect(() => { load(); }, [load]);
+  const canChange = (closure) => closure.status !== 'cancelled' && (closure.endDate >= data.today || currentUser.role === 'super_admin');
+
+  async function run(path, body) {
+    try { setMessage((await post(path, body)).message); setCancelling(null); setReason(''); await load(); }
+    catch (error) { setMessage(error.message); }
+  }
+
+  return (
+    <section className="card">
+      <div className="card-heading">
+        <div><h2>Office closure days</h2><p className="muted">Published closures appear on every user's dashboard and block Pickup Dates.{currentUser.role === 'super_admin' ? ' As Super Admin you can also correct past closures.' : ''}</p></div>
+        {editing === null && <button type="button" onClick={() => setEditing({})}>Add closure</button>}
+      </div>
+      {editing !== null && <ClosureEditor key={editing.id || 'new'} initial={editing} today={data.today} setMessage={setMessage} onCancel={() => setEditing(null)} onSaved={() => { setEditing(null); load(); }} />}
+      <div className="tabs">
+        {CLOSURE_VIEWS.map((item) => <button key={item.key} type="button" className={view === item.key ? 'tab active' : 'tab'} onClick={() => setView(item.key)}>{item.label}</button>)}
+      </div>
+      {data.closures.length === 0 ? <p className="empty">Nothing here.</p> : (
+        <ul className="list">
+          {data.closures.map((closure) => (
+            <li key={closure.id}>
+              <div className="list-row">
+                <span>
+                  <strong>{closure.title}</strong>
+                  <small>
+                    {closureDates(closure)} · {closure.fullDay ? 'Closed all day' : `Open ${formatClock(closure.openTime)} to ${formatClock(closure.closeTime)}`}
+                    {' · '}by {closure.author}{closure.editor && closure.editor !== closure.author ? `, edited by ${closure.editor}` : ''}
+                    {closure.cancelReason ? ` · Cancelled: ${closure.cancelReason}` : ''}
+                  </small>
+                  {closure.details && <small>{closure.details}</small>}
+                </span>
+                <span className="button-row">
+                  {closure.affectedPickups > 0 && <Pill tone="bad">{closure.affectedPickups} pickup{closure.affectedPickups === 1 ? '' : 's'} affected</Pill>}
+                  {canChange(closure) && <button type="button" className="secondary" onClick={() => setEditing(closure)}>Edit</button>}
+                  {closure.status === 'draft' && <button type="button" onClick={() => run(`/staff/closure-days/${closure.id}/publish`)}>Publish</button>}
+                  {closure.status === 'draft' && canChange(closure) && <button type="button" className="danger" onClick={() => window.confirm('Delete this draft?') && run(`/staff/closure-days/${closure.id}/cancel`)}>Delete draft</button>}
+                  {closure.status === 'published' && canChange(closure) && <button type="button" className="danger" onClick={() => setCancelling(cancelling === closure.id ? null : closure.id)}>Cancel closure</button>}
+                </span>
+              </div>
+              {cancelling === closure.id && (
+                <div className="form inset">
+                  <label>Reason for cancelling (kept in the history)<input value={reason} onChange={(e) => setReason(e.target.value)} /></label>
+                  <div className="button-row">
+                    <button type="button" className="danger" disabled={!reason.trim()} onClick={() => run(`/staff/closure-days/${closure.id}/cancel`, { reason })}>Cancel this closure</button>
+                    <button type="button" className="secondary" onClick={() => setCancelling(null)}>Keep it</button>
+                  </div>
+                </div>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
     </section>
   );
 }
@@ -1534,15 +1867,19 @@ function StaffArea({ user, setMessage }) {
   const canAccountRequests = user.role === 'super_admin' || user.permissions?.accountRequests;
   const canRecordLookup = user.role === 'super_admin' || user.permissions?.recordLookup;
   const canFileRequests = user.role === 'super_admin' || user.permissions?.fileRequests;
+  const canAnnouncements = user.role === 'super_admin' || user.permissions?.announcements;
+  const canClosureDays = user.role === 'super_admin' || user.permissions?.closureDays;
   const tabs = [
     canAccountRequests && { key: 'requests', label: 'Account Requests' },
     canFileRequests && { key: 'files', label: 'File Requests' },
     canRecordLookup && { key: 'lookup', label: 'Record Lookup' },
+    canAnnouncements && { key: 'announcements', label: 'Announcements' },
+    canClosureDays && { key: 'closures', label: 'Closure Days' },
     user.role === 'super_admin' && { key: 'staff', label: 'Staff Accounts' },
     { key: 'mine', label: 'My Record' }
   ].filter(Boolean);
   const [tab, setTab] = useState(tabs[0].key);
-  useEffect(() => { if (!tabs.some((item) => item.key === tab)) setTab(tabs[0].key); }, [user.role, canAccountRequests, canRecordLookup, canFileRequests]);
+  useEffect(() => { if (!tabs.some((item) => item.key === tab)) setTab(tabs[0].key); }, [user.role, canAccountRequests, canRecordLookup, canFileRequests, canAnnouncements, canClosureDays]);
 
   return (
     <>
@@ -1551,6 +1888,8 @@ function StaffArea({ user, setMessage }) {
       </div>
       {tab === 'requests' && <AccountRequestsPanel currentUser={user} setMessage={setMessage} />}
       {tab === 'files' && <FileRequestsPanel currentUser={user} setMessage={setMessage} />}
+      {tab === 'announcements' && <AnnouncementsPanel setMessage={setMessage} />}
+      {tab === 'closures' && <ClosureDaysPanel currentUser={user} setMessage={setMessage} />}
       {tab === 'lookup' && <RecordLookupPanel currentUser={user} setMessage={setMessage} />}
       {tab === 'staff' && <StaffAccountsPanel currentUser={user} setMessage={setMessage} />}
       {tab === 'mine' && <UserArea user={user} setMessage={setMessage} />}

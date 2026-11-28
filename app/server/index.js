@@ -320,7 +320,7 @@ function documentView(row) {
 
 /* ------------------------------------------------------------------ system */
 
-app.get('/api/health', async (_req, res) => res.json({ application: 'ok', phase: 3, email: { mode: emailMode, simulated: emailMode === 'simulated' }, database: await databaseStatus(), storage: { configured: storageConfigured, bucket: documentsBucket }, nodeEnv, timestamp: new Date().toISOString() }));
+app.get('/api/health', async (_req, res) => res.json({ application: 'ok', phase: 4, email: { mode: emailMode, simulated: emailMode === 'simulated' }, database: await databaseStatus(), storage: { configured: storageConfigured, bucket: documentsBucket }, nodeEnv, timestamp: new Date().toISOString() }));
 
 app.get('/api/phase0/dev-outbox', async (_req, res) => {
   if (emailMode !== 'simulated') return res.status(404).json({ error: 'Dev Outbox is disabled.' });
@@ -1002,14 +1002,13 @@ function weekdayOf(dateString) {
   return new Date(`${dateString}T00:00:00Z`).getUTCDay();
 }
 
-/**
- * Pickup Date rules (Final Draft, Section 10.6): office days only, not in the past.
- * Published closure days are added to this check in Phase 4.
- */
-function pickupDateError(dateString, settings) {
+/** Pickup Date rules (Final Draft, Section 10.6): office days only, not in the past, not a published full-day closure. */
+async function pickupDateError(client, dateString, settings) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(String(dateString || '')) || Number.isNaN(Date.parse(dateString))) return 'Choose a valid Pickup Date.';
   if (dateString < officeToday(settings)) return 'The Pickup Date cannot be in the past.';
   if (!settings.office_hours.days.includes(weekdayOf(dateString))) return 'The office is closed that day. Choose a weekday.';
+  const closure = await closureOn(client, dateString);
+  if (closure) return `The office is closed that day (${closure.title}). Choose another day.`;
   return null;
 }
 
@@ -1037,6 +1036,7 @@ function userFileRequestView(row, events) {
     id: row.id, referenceNumber: row.reference_number, requestType: row.request_type, requestTypeLabel: FILE_REQUEST_TYPES[row.request_type],
     copies: row.copies, purpose: row.purpose, description: row.description, status: row.status, staffReason: row.staff_reason,
     pickupDate: isoDate(row.pickup_date), readyAt: row.ready_at, closedAt: row.closed_at, archived: Boolean(row.archived_at),
+    pickupClosure: row.pickup_closure || null, nextOfficeDay: row.next_office_day || null,
     createdAt: row.created_at, updatedAt: row.updated_at,
     timeline: events.map((event) => ({ action: event.action, fromStatus: event.from_status, toStatus: event.to_status, pickupDate: isoDate(event.pickup_date), reason: event.reason, createdAt: event.created_at }))
   };
@@ -1045,7 +1045,8 @@ function userFileRequestView(row, events) {
 app.get('/api/file-requests/meta', requireDb, requireAuth, async (_req, res, next) => {
   try {
     const settings = await getSettings();
-    res.json({ types: FILE_REQUEST_TYPES, maxCopies: FILE_MAX_COPIES, officeHours: settings.office_hours, pickupWindowDays: settings.pickup_window_days, today: officeToday(settings), timeZone: settings.time_zone });
+    const today = officeToday(settings);
+    res.json({ types: FILE_REQUEST_TYPES, maxCopies: FILE_MAX_COPIES, officeHours: settings.office_hours, pickupWindowDays: settings.pickup_window_days, today, timeZone: settings.time_zone, closedDates: await closedDates(pool, today, 120) });
   } catch (error) { next(error); }
 });
 
@@ -1081,7 +1082,16 @@ app.post('/api/file-requests', requireDb, requireAuth, async (req, res, next) =>
 app.get('/api/file-requests/me', requireDb, requireAuth, async (req, res, next) => {
   const includeArchived = req.query.includeArchived === '1';
   try {
-    const requests = await pool.query(`select * from public.file_requests where user_id = $1 ${includeArchived ? '' : 'and archived_at is null'} order by created_at desc`, [req.user.id]);
+    const requests = await pool.query(`select fr.*, (select c.title from public.office_closure_days c where c.status = 'published' and c.full_day and fr.status = 'ready_for_pickup' and fr.pickup_date between c.start_date and c.end_date limit 1) as pickup_closure
+      from public.file_requests fr where fr.user_id = $1 ${includeArchived ? '' : 'and fr.archived_at is null'} order by fr.created_at desc`, [req.user.id]);
+    // A closure published over a Pickup Date does not move it; the user is told the next office day instead (Section 10.6).
+    if (requests.rows.some((row) => row.pickup_closure)) {
+      const settings = await getSettings();
+      for (const row of requests.rows.filter((item) => item.pickup_closure)) {
+        const from = isoDate(row.pickup_date);
+        row.next_office_day = nextOfficeDay(from, settings, await closedDates(pool, from, 90));
+      }
+    }
     const events = await pool.query('select e.* from public.file_request_events e join public.file_requests r on r.id = e.request_id where r.user_id = $1 order by e.created_at asc, e.id asc', [req.user.id]);
     const archivedCount = includeArchived ? null : (await pool.query('select count(*)::int as n from public.file_requests where user_id = $1 and archived_at is not null', [req.user.id])).rows[0].n;
     res.json({ requests: requests.rows.map((row) => userFileRequestView(row, events.rows.filter((event) => event.request_id === row.id))), archivedCount });
@@ -1138,7 +1148,8 @@ app.get('/api/staff/file-requests', requireDb, requireAuth, requirePermission('f
     // Summary only: reference, type, date, status, and who claimed it (Final Draft, Section 10.5).
     const result = await pool.query(`
       select fr.id, fr.reference_number, fr.request_type, fr.copies, fr.status, fr.created_at, fr.updated_at, fr.pickup_date, fr.claimed_by, fr.archived_at,
-             case when fr.claimed_by is null then null else ${STAFF_NAME_SQL('c')} end as claimed_by_name
+             case when fr.claimed_by is null then null else ${STAFF_NAME_SQL('c')} end as claimed_by_name,
+             (select oc.title from public.office_closure_days oc where oc.status = 'published' and oc.full_day and fr.status = 'ready_for_pickup' and fr.pickup_date between oc.start_date and oc.end_date limit 1) as pickup_closure
       from public.file_requests fr
       left join public.users cu on cu.id = fr.claimed_by
       left join public.user_profiles cp on cp.user_id = fr.claimed_by
@@ -1146,10 +1157,13 @@ app.get('/api/staff/file-requests', requireDb, requireAuth, requirePermission('f
       order by fr.created_at asc
       limit 200`, [req.user.id]);
     const counts = await pool.query("select status, count(*)::int as n from public.file_requests where user_id <> $1 and archived_at is null and status in ('pending','ongoing','ready_for_pickup','not_collected') group by status", [req.user.id]);
+    const flagged = (await pool.query(`select count(*)::int as n from public.file_requests fr where fr.user_id <> $1 and fr.status = 'ready_for_pickup'
+      and exists (select 1 from public.office_closure_days oc where oc.status = 'published' and oc.full_day and fr.pickup_date between oc.start_date and oc.end_date)`, [req.user.id])).rows[0].n;
     res.json({
       view,
+      flagged,
       counts: Object.fromEntries(counts.rows.map((row) => [row.status, row.n])),
-      requests: result.rows.map((row) => ({ id: row.id, referenceNumber: row.reference_number, requestType: row.request_type, requestTypeLabel: FILE_REQUEST_TYPES[row.request_type], copies: row.copies, status: row.status, createdAt: row.created_at, updatedAt: row.updated_at, pickupDate: isoDate(row.pickup_date), claimedByName: row.claimed_by_name, claimedByMe: row.claimed_by === req.user.id, archived: Boolean(row.archived_at) }))
+      requests: result.rows.map((row) => ({ id: row.id, referenceNumber: row.reference_number, requestType: row.request_type, requestTypeLabel: FILE_REQUEST_TYPES[row.request_type], copies: row.copies, status: row.status, createdAt: row.created_at, updatedAt: row.updated_at, pickupDate: isoDate(row.pickup_date), claimedByName: row.claimed_by_name, claimedByMe: row.claimed_by === req.user.id, archived: Boolean(row.archived_at), pickupClosure: row.pickup_closure || null }))
     });
   } catch (error) { next(error); }
 });
@@ -1159,7 +1173,8 @@ app.get('/api/staff/file-requests/:id', requireDb, requireAuth, requirePermissio
     const detail = await withTransaction(async (client) => {
       const row = await loadFileRequestForStaff(client, req.params.id, req.user.id);
       const claimer = row.claimed_by ? (await client.query(`select ${STAFF_NAME_SQL('c')} as name from public.users cu left join public.user_profiles cp on cp.user_id = cu.id where cu.id = $1`, [row.claimed_by])).rows[0]?.name : null;
-      const summary = { id: row.id, referenceNumber: row.reference_number, requestType: row.request_type, requestTypeLabel: FILE_REQUEST_TYPES[row.request_type], status: row.status, createdAt: row.created_at, claimedByName: claimer, claimedByMe: row.claimed_by === req.user.id, pickupDate: isoDate(row.pickup_date), archived: Boolean(row.archived_at) };
+      const closure = row.status === 'ready_for_pickup' ? await closureOn(client, isoDate(row.pickup_date)) : null;
+      const summary = { pickupClosure: closure?.title || null, id: row.id, referenceNumber: row.reference_number, requestType: row.request_type, requestTypeLabel: FILE_REQUEST_TYPES[row.request_type], status: row.status, createdAt: row.created_at, claimedByName: claimer, claimedByMe: row.claimed_by === req.user.id, pickupDate: isoDate(row.pickup_date), archived: Boolean(row.archived_at) };
       if (!canSeeFileDetails(row, req.user)) return { summary, details: null };
       const requester = (await client.query('select u.email, r.first_name, r.middle_name, r.last_name, r.name_suffix, r.student_alumni_id, r.college_department_program, r.graduation_year, r.academic_status from public.users u left join public.user_records r on r.user_id = u.id where u.id = $1', [row.user_id])).rows[0];
       const events = await client.query(`select e.action, e.from_status, e.to_status, e.pickup_date, e.reason, e.created_at, case when e.actor_user_id is null then 'System' else ${STAFF_NAME_SQL('c')} end as actor
@@ -1242,7 +1257,7 @@ app.post('/api/staff/file-requests/:id/reassign', requireDb, requireAuth, requir
 app.post('/api/staff/file-requests/:id/ready', ...staffFile, fileAction(async (client, row, req) => {
   requireClaimer(row, req.user);
   const pickupDate = String(req.body?.pickupDate || '');
-  const dateError = pickupDateError(pickupDate, await getSettings(client));
+  const dateError = await pickupDateError(client, pickupDate, await getSettings(client));
   if (dateError) throw new HttpError(400, dateError);
   await client.query("update public.file_requests set status = 'ready_for_pickup', pickup_date = $2, ready_at = now(), handled_by = $3, updated_at = now() where id = $1", [row.id, pickupDate, req.user.id]);
   await fileEvent(client, row.id, req.user.id, 'ready_for_pickup', { from: 'ongoing', to: 'ready_for_pickup', pickupDate });
@@ -1253,7 +1268,7 @@ app.post('/api/staff/file-requests/:id/ready', ...staffFile, fileAction(async (c
 app.post('/api/staff/file-requests/:id/pickup-date', ...staffFile, fileAction(async (client, row, req) => {
   if (row.status !== 'ready_for_pickup') throw new HttpError(409, 'The Pickup Date can only be changed while the request is Ready for Pickup.');
   const pickupDate = String(req.body?.pickupDate || '');
-  const dateError = pickupDateError(pickupDate, await getSettings(client));
+  const dateError = await pickupDateError(client, pickupDate, await getSettings(client));
   if (dateError) throw new HttpError(400, dateError);
   const previous = isoDate(row.pickup_date);
   if (pickupDate === previous) throw new HttpError(400, 'That is already the Pickup Date.');
@@ -1346,6 +1361,277 @@ function scheduleFileRequestMaintenance() {
   setTimeout(run, 10_000);
   setInterval(run, 60 * 60 * 1000);
 }
+
+/* ------------------------------------------------------------------ announcements (Final Draft, Section 11 G) */
+
+function announcementView(row, { forStaff = false } = {}) {
+  const view = { id: row.id, title: row.title, body: row.body, pinned: row.pinned, publishedAt: row.published_at, updatedAt: row.updated_at, edited: Boolean(row.published_at && row.updated_at > row.published_at) };
+  // Users see the office as the author; Staff names stay internal (Final Draft, Section 8.2).
+  if (!forStaff) return { ...view, author: 'Registrar / Alumni Office' };
+  return { ...view, status: row.status, createdAt: row.created_at, archivedAt: row.archived_at, author: row.author_name || 'Former staff', editor: row.editor_name || null };
+}
+
+const ANNOUNCEMENT_SELECT = `
+  select a.*, ${STAFF_NAME_SQL('c')} as author_name, ${STAFF_NAME_SQL('e')} as editor_name
+  from public.announcements a
+  left join public.users cu on cu.id = a.created_by left join public.user_profiles cp on cp.user_id = a.created_by
+  left join public.users eu on eu.id = a.updated_by left join public.user_profiles ep on ep.user_id = a.updated_by`;
+
+// Any active, signed-in account can read published announcements, whatever its record status.
+app.get('/api/announcements', requireDb, requireAuth, async (_req, res, next) => {
+  try {
+    const result = await pool.query("select * from public.announcements where status = 'published' order by pinned desc, published_at desc limit 50");
+    res.json({ announcements: result.rows.map((row) => announcementView(row)) });
+  } catch (error) { next(error); }
+});
+
+const staffAnnouncements = [requireDb, requireAuth, requirePermission('announcements')];
+
+app.get('/api/staff/announcements', ...staffAnnouncements, async (req, res, next) => {
+  const view = ['draft', 'published', 'archived'].includes(req.query.view) ? req.query.view : 'published';
+  try {
+    const result = await pool.query(`${ANNOUNCEMENT_SELECT} where a.status = $1 order by a.pinned desc, coalesce(a.published_at, a.updated_at) desc limit 200`, [view]);
+    res.json({ view, announcements: result.rows.map((row) => announcementView(row, { forStaff: true })) });
+  } catch (error) { next(error); }
+});
+
+function announcementInput(body = {}) {
+  const title = cleanText(body.title, 150);
+  const text = String(body.body ?? '').trim();
+  if (!title) throw new HttpError(400, 'A title is required.');
+  if (!text) throw new HttpError(400, 'The announcement text is required.');
+  if (text.length > 5000) throw new HttpError(400, 'The announcement is too long (5,000 characters at most).');
+  return { title, body: text };
+}
+
+app.post('/api/staff/announcements', ...staffAnnouncements, async (req, res, next) => {
+  try {
+    const input = announcementInput(req.body);
+    const publish = req.body?.publish === true;
+    const row = await withTransaction(async (client) => {
+      const created = (await client.query(`insert into public.announcements (title, body, status, pinned, created_by, updated_by, published_at) values ($1,$2,$3,$4,$5,$5,$6) returning *`,
+        [input.title, input.body, publish ? 'published' : 'draft', req.body?.pinned === true, req.user.id, publish ? new Date() : null])).rows[0];
+      await audit(client, { actorUserId: req.user.id, action: publish ? 'announcement_published' : 'announcement_drafted', targetType: 'announcement', targetId: created.id, metadata: { title: input.title } });
+      return created;
+    });
+    res.status(201).json({ message: publish ? 'Announcement published.' : 'Draft saved.', announcement: announcementView(row, { forStaff: true }) });
+  } catch (error) { next(error); }
+});
+
+app.put('/api/staff/announcements/:id', ...staffAnnouncements, async (req, res, next) => {
+  try {
+    const input = announcementInput(req.body);
+    await withTransaction(async (client) => {
+      const found = await client.query('select status from public.announcements where id = $1 for update', [req.params.id]);
+      if (!found.rowCount) throw new HttpError(404, 'Announcement not found.');
+      if (found.rows[0].status === 'archived') throw new HttpError(409, 'Archived announcements cannot be edited.');
+      await client.query('update public.announcements set title = $2, body = $3, updated_by = $4, updated_at = now() where id = $1', [req.params.id, input.title, input.body, req.user.id]);
+      await audit(client, { actorUserId: req.user.id, action: 'announcement_edited', targetType: 'announcement', targetId: req.params.id, metadata: { status: found.rows[0].status } });
+    });
+    res.json({ message: 'Announcement saved.' });
+  } catch (error) { next(error); }
+});
+
+// publish / unpublish (back to draft) / archive / pin / unpin
+const ANNOUNCEMENT_ACTIONS = {
+  publish: { from: ['draft'], sql: "status = 'published', published_at = now()", done: 'published', message: 'Announcement published.' },
+  unpublish: { from: ['published'], sql: "status = 'draft', pinned = false", done: 'unpublished', message: 'Announcement unpublished. It is a draft again.' },
+  archive: { from: ['draft', 'published'], sql: "status = 'archived', pinned = false, archived_at = now()", done: 'archived', message: 'Announcement archived.' },
+  pin: { from: ['published'], sql: 'pinned = true', done: 'pinned', message: 'Announcement pinned to the top.' },
+  unpin: { from: ['published'], sql: 'pinned = false', done: 'unpinned', message: 'Announcement unpinned.' }
+};
+
+app.post('/api/staff/announcements/:id/:action', ...staffAnnouncements, async (req, res, next) => {
+  const action = ANNOUNCEMENT_ACTIONS[req.params.action];
+  if (!action) return res.status(404).json({ error: 'Not found' });
+  try {
+    await withTransaction(async (client) => {
+      const found = await client.query('select status from public.announcements where id = $1 for update', [req.params.id]);
+      if (!found.rowCount) throw new HttpError(404, 'Announcement not found.');
+      if (!action.from.includes(found.rows[0].status)) throw new HttpError(409, `This announcement cannot be ${action.done} while it is ${found.rows[0].status}.`);
+      // Pin and unpin are display order only; they do not count as an edit.
+      const touch = ['pin', 'unpin'].includes(req.params.action) ? '' : ', updated_by = $2, updated_at = now()';
+      await client.query(`update public.announcements set ${action.sql}${touch} where id = $1`, touch ? [req.params.id, req.user.id] : [req.params.id]);
+      await audit(client, { actorUserId: req.user.id, action: `announcement_${action.done}`, targetType: 'announcement', targetId: req.params.id });
+    });
+    res.json({ message: action.message });
+  } catch (error) { next(error); }
+});
+
+/* ------------------------------------------------------------------ office closure days (Final Draft, Sections 11 H and 10.6) */
+
+function closureView(row, { forStaff = false } = {}) {
+  const view = {
+    id: row.id, title: row.title, details: row.details, startDate: isoDate(row.start_date), endDate: isoDate(row.end_date),
+    fullDay: row.full_day, openTime: row.open_time ? String(row.open_time).slice(0, 5) : null, closeTime: row.close_time ? String(row.close_time).slice(0, 5) : null
+  };
+  if (!forStaff) return view;
+  return { ...view, status: row.status, cancelReason: row.cancel_reason, publishedAt: row.published_at, cancelledAt: row.cancelled_at, updatedAt: row.updated_at, author: row.author_name || 'Former staff', editor: row.editor_name || null, affectedPickups: row.affected_pickups ?? null };
+}
+
+/** Published full-day closure covering this date, if any. Only full-day closures block a Pickup Date. */
+async function closureOn(client, dateString) {
+  const found = await client.query("select title from public.office_closure_days where status = 'published' and full_day and $1::date between start_date and end_date limit 1", [dateString]);
+  return found.rows[0] || null;
+}
+
+/** Every date from `from` (inclusive) for `days` days that falls in a published full-day closure. */
+async function closedDates(client, from, days) {
+  const result = await client.query(`select to_char(d, 'YYYY-MM-DD') as day from generate_series($1::date, $1::date + $2::int, interval '1 day') d
+    where exists (select 1 from public.office_closure_days c where c.status = 'published' and c.full_day and d::date between c.start_date and c.end_date)`, [from, days]);
+  return result.rows.map((row) => row.day);
+}
+
+/** First office day after `dateString` that is not a weekend or a published full-day closure. */
+function nextOfficeDay(dateString, settings, closed) {
+  const closedSet = new Set(closed);
+  const date = new Date(`${dateString}T00:00:00Z`);
+  for (let i = 0; i < 90; i += 1) {
+    date.setUTCDate(date.getUTCDate() + 1);
+    const candidate = date.toISOString().slice(0, 10);
+    if (settings.office_hours.days.includes(date.getUTCDay()) && !closedSet.has(candidate)) return candidate;
+  }
+  return null;
+}
+
+const CLOSURE_SELECT = `
+  select c.*, ${STAFF_NAME_SQL('a')} as author_name, ${STAFF_NAME_SQL('e')} as editor_name,
+         (select count(*)::int from public.file_requests fr where fr.status = 'ready_for_pickup' and c.full_day and fr.pickup_date between c.start_date and c.end_date) as affected_pickups
+  from public.office_closure_days c
+  left join public.users au on au.id = c.created_by left join public.user_profiles ap on ap.user_id = c.created_by
+  left join public.users eu on eu.id = c.updated_by left join public.user_profiles ep on ep.user_id = c.updated_by`;
+
+// Users: current and upcoming published closures, plus office hours.
+app.get('/api/closure-days', requireDb, requireAuth, async (_req, res, next) => {
+  try {
+    const settings = await getSettings();
+    const today = officeToday(settings);
+    const result = await pool.query("select * from public.office_closure_days where status = 'published' and end_date >= $1 order by start_date limit 100", [today]);
+    res.json({ today, officeHours: settings.office_hours, closures: result.rows.map((row) => closureView(row)) });
+  } catch (error) { next(error); }
+});
+
+const staffClosures = [requireDb, requireAuth, requirePermission('closure_days')];
+
+app.get('/api/staff/closure-days', ...staffClosures, async (req, res, next) => {
+  const view = ['upcoming', 'past', 'draft', 'cancelled'].includes(req.query.view) ? req.query.view : 'upcoming';
+  try {
+    const today = officeToday(await getSettings());
+    const where = {
+      upcoming: "c.status = 'published' and c.end_date >= $1",
+      past: "c.status = 'published' and c.end_date < $1",
+      draft: "c.status = 'draft' and $1::date is not null",
+      cancelled: "c.status = 'cancelled' and $1::date is not null"
+    }[view];
+    const result = await pool.query(`${CLOSURE_SELECT} where ${where} order by c.start_date ${view === 'past' ? 'desc' : 'asc'} limit 200`, [today]);
+    res.json({ view, today, closures: result.rows.map((row) => closureView(row, { forStaff: true })) });
+  } catch (error) { next(error); }
+});
+
+function closureInput(body = {}, settings) {
+  const title = cleanText(body.title, 150);
+  const details = cleanText(body.details, 1000);
+  const startDate = String(body.startDate || '');
+  const endDate = String(body.endDate || body.startDate || '');
+  const fullDay = body.fullDay !== false;
+  const openTime = fullDay ? null : String(body.openTime || '');
+  const closeTime = fullDay ? null : String(body.closeTime || '');
+  const isDate = (value) => /^\d{4}-\d{2}-\d{2}$/.test(value) && !Number.isNaN(Date.parse(value));
+  if (!title) throw new HttpError(400, 'Enter a title or reason, such as a holiday or office maintenance.');
+  if (!isDate(startDate) || !isDate(endDate)) throw new HttpError(400, 'Choose valid dates.');
+  if (endDate < startDate) throw new HttpError(400, 'The end date cannot be before the start date.');
+  if (Date.parse(endDate) - Date.parse(startDate) > 60 * 24 * 60 * 60 * 1000) throw new HttpError(400, 'A closure can cover at most 60 days. Split longer periods.');
+  if (!fullDay) {
+    const isTime = (value) => /^([01]\d|2[0-3]):[0-5]\d$/.test(value);
+    if (!isTime(openTime) || !isTime(closeTime)) throw new HttpError(400, 'Enter the opening and closing times, or mark it as a full-day closure.');
+    if (closeTime <= openTime) throw new HttpError(400, 'The closing time must be after the opening time.');
+  }
+  return { title, details, startDate, endDate, fullDay, openTime, closeTime, today: officeToday(settings) };
+}
+
+async function auditClosure(client, actorUserId, action, row, extra = {}) {
+  const affected = row.status === 'published' && row.full_day
+    ? (await client.query("select count(*)::int as n from public.file_requests where status = 'ready_for_pickup' and pickup_date between $1 and $2", [row.start_date, row.end_date])).rows[0].n
+    : 0;
+  await audit(client, { actorUserId, action, targetType: 'closure_day', targetId: row.id, metadata: { title: row.title, startDate: isoDate(row.start_date), endDate: isoDate(row.end_date), fullDay: row.full_day, affectedPickups: affected, ...extra } });
+  return affected;
+}
+
+app.post('/api/staff/closure-days', ...staffClosures, async (req, res, next) => {
+  try {
+    const input = closureInput(req.body, await getSettings());
+    if (input.endDate < input.today) throw new HttpError(400, 'A new closure cannot be entirely in the past.');
+    const publish = req.body?.publish === true;
+    const { row, affected } = await withTransaction(async (client) => {
+      const created = (await client.query(`insert into public.office_closure_days (title, details, start_date, end_date, full_day, open_time, close_time, status, created_by, updated_by, published_at)
+        values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$9,$10) returning *`, [input.title, input.details, input.startDate, input.endDate, input.fullDay, input.openTime, input.closeTime, publish ? 'published' : 'draft', req.user.id, publish ? new Date() : null])).rows[0];
+      return { row: created, affected: await auditClosure(client, req.user.id, publish ? 'closure_day_published' : 'closure_day_drafted', created) };
+    });
+    res.status(201).json({ message: closureMessage(publish ? 'Closure published.' : 'Draft saved.', affected), closure: closureView(row, { forStaff: true }), affectedPickups: affected });
+  } catch (error) { next(error); }
+});
+
+function closureMessage(base, affected) {
+  return affected ? `${base} ${affected} file request${affected === 1 ? ' has its' : 's have their'} Pickup Date on this closure; ${affected === 1 ? 'it is' : 'they are'} flagged in File Requests.` : base;
+}
+
+/** Staff may change only current or future closures; a Super Admin may also correct past ones. */
+async function loadEditableClosure(client, id, user, settings) {
+  const found = await client.query('select * from public.office_closure_days where id = $1 for update', [id]);
+  if (!found.rowCount) throw new HttpError(404, 'Closure day not found.');
+  const row = found.rows[0];
+  if (row.status === 'cancelled') throw new HttpError(409, 'This closure was cancelled.');
+  if (isoDate(row.end_date) < officeToday(settings) && user.role !== 'super_admin') throw new HttpError(409, 'Past closures can only be corrected by a Super Admin.');
+  return row;
+}
+
+app.put('/api/staff/closure-days/:id', ...staffClosures, async (req, res, next) => {
+  try {
+    const settings = await getSettings();
+    const input = closureInput(req.body, settings);
+    const { affected } = await withTransaction(async (client) => {
+      const row = await loadEditableClosure(client, req.params.id, req.user, settings);
+      if (input.endDate < input.today && req.user.role !== 'super_admin') throw new HttpError(400, 'A closure cannot be moved entirely into the past.');
+      const updated = (await client.query(`update public.office_closure_days set title=$2, details=$3, start_date=$4, end_date=$5, full_day=$6, open_time=$7, close_time=$8, updated_by=$9, updated_at=now() where id=$1 returning *`,
+        [row.id, input.title, input.details, input.startDate, input.endDate, input.fullDay, input.openTime, input.closeTime, req.user.id])).rows[0];
+      return { affected: await auditClosure(client, req.user.id, 'closure_day_edited', updated, { previous: { startDate: isoDate(row.start_date), endDate: isoDate(row.end_date), fullDay: row.full_day } }) };
+    });
+    res.json({ message: closureMessage('Closure saved.', affected), affectedPickups: affected });
+  } catch (error) { next(error); }
+});
+
+app.post('/api/staff/closure-days/:id/publish', ...staffClosures, async (req, res, next) => {
+  try {
+    const settings = await getSettings();
+    const affected = await withTransaction(async (client) => {
+      const row = await loadEditableClosure(client, req.params.id, req.user, settings);
+      if (row.status !== 'draft') throw new HttpError(409, 'Only a draft can be published.');
+      const updated = (await client.query("update public.office_closure_days set status='published', published_at=now(), updated_by=$2, updated_at=now() where id=$1 returning *", [row.id, req.user.id])).rows[0];
+      return auditClosure(client, req.user.id, 'closure_day_published', updated);
+    });
+    res.json({ message: closureMessage('Closure published. Users can see it now.', affected), affectedPickups: affected });
+  } catch (error) { next(error); }
+});
+
+app.post('/api/staff/closure-days/:id/cancel', ...staffClosures, async (req, res, next) => {
+  const reason = cleanText(req.body?.reason, 500);
+  try {
+    const settings = await getSettings();
+    await withTransaction(async (client) => {
+      const row = await loadEditableClosure(client, req.params.id, req.user, settings);
+      if (row.status === 'draft') {
+        // A draft was never shown to anyone, so it is simply removed.
+        await client.query('delete from public.office_closure_days where id = $1', [row.id]);
+        await audit(client, { actorUserId: req.user.id, action: 'closure_day_draft_deleted', targetType: 'closure_day', targetId: row.id, metadata: { title: row.title } });
+        return;
+      }
+      if (!reason) throw new HttpError(400, 'Give a reason for cancelling a published closure.');
+      const updated = (await client.query("update public.office_closure_days set status='cancelled', cancel_reason=$2, cancelled_at=now(), updated_by=$3, updated_at=now() where id=$1 returning *", [row.id, reason, req.user.id])).rows[0];
+      await audit(client, { actorUserId: req.user.id, action: 'closure_day_cancelled', targetType: 'closure_day', targetId: row.id, metadata: { title: updated.title, reason } });
+    });
+    res.json({ message: 'Closure removed.' });
+  } catch (error) { next(error); }
+});
 
 /* ------------------------------------------------------------------ errors */
 
