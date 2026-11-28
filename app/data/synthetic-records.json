@@ -1,0 +1,26 @@
+{
+  "generatedFor": "local-demo-only",
+  "records": [
+    {
+      "email": "alex.user@example.test",
+      "role": "user",
+      "accountStatus": "active",
+      "recordStatus": "approved",
+      "displayName": "Alex User"
+    },
+    {
+      "email": "sam.staff@example.test",
+      "role": "staff",
+      "accountStatus": "active",
+      "recordStatus": "not_started",
+      "displayName": "Sam Staff"
+    },
+    {
+      "email": "it-admin@example.test",
+      "role": "super_admin",
+      "accountStatus": "active",
+      "recordStatus": "not_started",
+      "displayName": "IT Admin"
+    }
+  ]
+}
