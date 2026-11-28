@@ -55,3 +55,8 @@ create table if not exists public.audit_logs (
 create index if not exists users_role_idx on public.users(role);
 create index if not exists users_status_idx on public.users(account_status);
 create index if not exists audit_logs_created_at_idx on public.audit_logs(created_at desc);
+
+alter table public.users enable row level security;
+alter table public.user_profiles enable row level security;
+alter table public.consent_records enable row level security;
+alter table public.audit_logs enable row level security;
