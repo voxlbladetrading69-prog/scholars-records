@@ -141,7 +141,19 @@ Run against Supabase with synthetic `@example.test` accounts:
 - Staff flow: 64/64 checks pass (Staff assignment and permission dependencies, own-request exclusion, review, document viewing with password and signed links, files not reachable by public URL, every view logged, return for correction and resubmission under the same reference, approve, first decision wins, contact-only edits after approval, revoke, resubmission block, record lookup and editing, permission removal taking effect immediately, audit log refusing edits and deletes).
 - Not yet checked by hand in the browser while logged in as Staff: the new Record Lookup tab (it builds and the API behind it is tested).
 
-Phase 2's "done when" criteria are met by the API tests. Still open for Phase 2: the "Complete your record" prompt at every login and on locked features should be checked against Final Draft before moving to Phase 3.
+Phase 2's "done when" criteria are met by the API tests.
+
+### "Complete your record" prompt and autosave (added November 28)
+
+- The prompt follows Final Draft Section 4 (Role 1): "Complete your record" for not started / draft, "Review staff feedback" for needs correction, "Your record was not approved" for rejected (with resubmit, or the block reason if resubmission is blocked), and a status banner for submitted / under review. It disappears once approved.
+- It shows as a banner at the top of the dashboard, and as a dialog once after each login or email verification. A page reload is not a login and does not show the dialog again.
+- A Features card lists File requests, Correction requests, and Sharing and privacy. They are locked until approval, and clicking one opens the prompt dialog. After approval they show "Coming soon" until Phases 3 and 5 build them.
+- Staff and Super Admins never get the dialog; their personal record is optional.
+- The record wizard now autosaves 1.5 seconds after typing stops, with a "Saving… / Draft saved at…" indicator, and never overwrites what is being typed. Approved records keep the explicit "Save contact details" button.
+- The wizard prefills the first and last name given at sign-up.
+- Checked in the browser with a synthetic account: dialog after verification, autosave, banner wording changing from not started to draft, locked tile opening the dialog, Escape closing it, phone width.
+
+**Phase 2 is complete.** Next: Phase 3 (File Requests).
 
 ## Review fixes (November 28)
 

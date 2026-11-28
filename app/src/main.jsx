@@ -185,7 +185,12 @@ function VerifyPage({ onAuth }) {
     const token = new URLSearchParams(window.location.search).get('token');
     if (!token) { setStatus('No verification token was found.'); return; }
     post('/auth/verify-email', { token })
-      .then((data) => { setStatus(data.message); onAuth(data.user); })
+      .then((data) => {
+        setStatus(data.message);
+        // The user continues with a full page load, so carry the "just logged in" signal across it.
+        try { sessionStorage.setItem('sr_record_prompt', '1'); } catch { /* storage unavailable: no prompt */ }
+        onAuth(data.user);
+      })
       .catch((error) => setStatus(error.message));
   }, []);
   return (
@@ -244,28 +249,51 @@ const EMPTY_RECORD = {
   mobileNumber: '', currentAddress: '', alternateEmail: '', verificationMethod: 'registrar_record_match', userMessage: ''
 };
 
-function RecordWizard({ state, reload, setMessage }) {
-  const [form, setForm] = useState(EMPTY_RECORD);
+function RecordWizard({ user, state, reload, setMessage }) {
+  // Prefill the name given at sign-up; any value already saved in the record replaces it.
+  const [form, setForm] = useState(() => ({ ...EMPTY_RECORD, firstName: user?.firstName || '', lastName: user?.lastName || '' }));
   const [busy, setBusy] = useState(false);
+  const [autosave, setAutosave] = useState({ state: 'idle', at: null, error: null });
+  const dirty = React.useRef(false);
   const { recordStatus: status, record, resubmissionBlocked, resubmissionBlockReason, latestRequest } = state;
 
   useEffect(() => {
-    if (!record) return;
+    // Never overwrite what the user is typing with an older copy from the server.
+    if (!record || dirty.current) return;
     setForm((current) => ({
       ...current,
       ...Object.fromEntries(Object.entries(record).filter(([key, value]) => key in current && value !== null).map(([key, value]) => [key, String(value)]))
     }));
   }, [record]);
 
-  const update = (key) => (event) => setForm({ ...form, [key]: event.target.value });
+  const update = (key) => (event) => { dirty.current = true; setForm({ ...form, [key]: event.target.value }); };
   const underReview = ['submitted', 'under_review'].includes(status);
   const approved = status === 'approved';
   const identityLocked = underReview || approved;
   const contactLocked = underReview;
 
+  // Autosave the draft 1.5 seconds after the user stops typing (Final Draft, Section 6, Step 2).
+  // Approved records keep an explicit "Save contact details" button instead.
+  useEffect(() => {
+    if (identityLocked || !dirty.current) return undefined;
+    const timer = setTimeout(async () => {
+      dirty.current = false;
+      setAutosave({ state: 'saving', at: null, error: null });
+      try {
+        const data = await api('/records/me', { method: 'PUT', body: JSON.stringify(form) });
+        setAutosave({ state: 'saved', at: new Date(), error: null });
+        if (data.recordStatus !== status) await reload();
+      } catch (error) {
+        dirty.current = true;
+        setAutosave({ state: 'error', at: null, error: error.message });
+      }
+    }, 1500);
+    return () => clearTimeout(timer);
+  }, [form, identityLocked]);
+
   async function saveDraft() {
     setBusy(true);
-    try { setMessage((await api('/records/me', { method: 'PUT', body: JSON.stringify(form) })).message); await reload(); }
+    try { dirty.current = false; setMessage((await api('/records/me', { method: 'PUT', body: JSON.stringify(form) })).message); setAutosave({ state: 'saved', at: new Date(), error: null }); await reload(); }
     catch (error) { setMessage(error.message); }
     finally { setBusy(false); }
   }
@@ -290,15 +318,23 @@ function RecordWizard({ state, reload, setMessage }) {
   else if (status === 'needs_correction') heading = 'Review Staff feedback';
 
   return (
-    <section className="card">
+    <section className="card" id="record-wizard">
       <div className="card-heading">
         <div>
           <h2>{heading}</h2>
           <p className="muted">
             {approved && 'Your record is approved. You can update your contact details. Other changes need a correction request.'}
             {underReview && 'Staff are reviewing your record. It cannot be edited until they finish.'}
-            {!identityLocked && 'Fields marked * are required. Save a draft at any time.'}
+            {!identityLocked && 'Fields marked * are required. Your draft saves automatically as you type.'}
           </p>
+          {!identityLocked && (
+            <p className={`autosave autosave-${autosave.state}`} role="status">
+              {autosave.state === 'saving' && 'Saving draft…'}
+              {autosave.state === 'saved' && `Draft saved at ${autosave.at.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })}`}
+              {autosave.state === 'error' && `Draft not saved: ${autosave.error}`}
+              {autosave.state === 'idle' && record?.draftSavedAt && `Last saved ${formatDate(record.draftSavedAt)}`}
+            </p>
+          )}
         </div>
         {latestRequest && <Pill tone="neutral">{latestRequest.referenceNumber}</Pill>}
       </div>
@@ -460,8 +496,97 @@ function MyRequests({ requests }) {
   );
 }
 
-function UserArea({ user, setMessage }) {
+/**
+ * "Complete your record" prompt (Final Draft, Section 4, Role 1). The wording follows the record status:
+ * complete (not started / draft), review staff feedback (needs correction), not approved (rejected),
+ * or a status banner (submitted / under review). Returns null once the record is approved.
+ */
+function recordPromptContent({ recordStatus, latestRequest, resubmissionBlocked, resubmissionBlockReason }) {
+  const reference = latestRequest?.referenceNumber;
+  switch (recordStatus) {
+    case 'not_started':
+      return { tone: 'action', title: 'Complete your record', body: 'Most features, including file requests, stay locked until Staff approve your record. It saves as you go, so you can finish it later.', action: 'Start my record' };
+    case 'draft':
+      return { tone: 'action', title: 'Complete your record', body: 'Your draft is saved. Finish the required fields and submit it for verification to unlock file requests and other features.', action: 'Continue my record' };
+    case 'needs_correction':
+      return { tone: 'feedback', title: 'Review staff feedback', body: 'Staff returned your record for correction. Update it and resubmit; your request keeps the same reference number.', reason: latestRequest?.staffReason, action: 'Review and resubmit' };
+    case 'rejected':
+      return resubmissionBlocked
+        ? { tone: 'feedback', title: 'Your record was not approved', body: `Resubmission is blocked: ${resubmissionBlockReason || 'contact the Registrar / Alumni Office.'}`, reason: latestRequest?.staffReason }
+        : { tone: 'feedback', title: 'Your record was not approved', body: 'You can correct your record and submit a new verification request.', reason: latestRequest?.staffReason, action: 'Update and submit again' };
+    case 'submitted':
+      return { tone: 'status', title: 'Your record has been submitted', body: `Staff will review it soon${reference ? ` (reference ${reference})` : ''}. Features unlock once it is approved.` };
+    case 'under_review':
+      return { tone: 'status', title: 'Your record is under review', body: `Staff are checking your record${reference ? ` (reference ${reference})` : ''}. Features unlock once it is approved.` };
+    default:
+      return null;
+  }
+}
+
+function RecordPrompt({ content, onAction }) {
+  if (!content) return null;
+  return (
+    <section className={`record-prompt record-prompt-${content.tone}`} aria-live="polite">
+      <div>
+        <h2>{content.title}</h2>
+        <p>{content.body}</p>
+        {content.reason && <p className="prompt-reason"><strong>Staff feedback:</strong> {content.reason}</p>}
+      </div>
+      {content.action && <button type="button" onClick={onAction}>{content.action}</button>}
+    </section>
+  );
+}
+
+function RecordPromptDialog({ content, onAction, onClose }) {
+  const ref = React.useRef(null);
+  useEffect(() => {
+    const dialog = ref.current;
+    if (dialog && !dialog.open) dialog.showModal();
+  }, []);
+  if (!content) return null;
+  return (
+    <dialog ref={ref} className="prompt-dialog" aria-labelledby="record-prompt-title" onClose={onClose}>
+      <p className="eyebrow">YOUR RECORD</p>
+      <h2 id="record-prompt-title">{content.title}</h2>
+      <p>{content.body}</p>
+      {content.reason && <p className="prompt-reason"><strong>Staff feedback:</strong> {content.reason}</p>}
+      <div className="button-row">
+        {content.action && <button type="button" onClick={() => { ref.current?.close(); onAction(); }}>{content.action}</button>}
+        <button type="button" className="secondary" onClick={() => ref.current?.close()}>{content.action ? 'Later' : 'Close'}</button>
+      </div>
+    </dialog>
+  );
+}
+
+const USER_FEATURES = [
+  { key: 'file_requests', label: 'File requests', detail: 'Transcript of Records, Certificate of Graduation, and other documents.' },
+  { key: 'corrections', label: 'Correction requests', detail: 'Ask Staff to fix a locked field in your approved record.' },
+  { key: 'sharing', label: 'Sharing and privacy', detail: 'Choose what may be shared about you.' }
+];
+
+function LockedFeatures({ approved, onLockedClick }) {
+  return (
+    <section className="card">
+      <h2>Features</h2>
+      <p className="muted">{approved ? 'Your record is approved, so these are open to you.' : 'These unlock once Staff approve your record.'}</p>
+      <ul className="feature-grid">
+        {USER_FEATURES.map((feature) => (
+          <li key={feature.key}>
+            <button type="button" className={`feature-tile${approved ? '' : ' locked'}`} aria-disabled={!approved} onClick={() => (approved ? null : onLockedClick())}>
+              <strong>{feature.label}</strong>
+              <small>{feature.detail}</small>
+              <Pill tone={approved ? 'neutral' : 'warn'}>{approved ? 'Coming soon' : 'Locked'}</Pill>
+            </button>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
+function UserArea({ user, setMessage, showLoginPrompt = false, onLoginPromptShown }) {
   const [state, setState] = useState(null);
+  const [dialogOpen, setDialogOpen] = useState(false);
   const reload = useCallback(async () => {
     try {
       const [recordData, requestData] = await Promise.all([api('/records/me'), api('/requests/me')]);
@@ -469,9 +594,21 @@ function UserArea({ user, setMessage }) {
     } catch (error) { setMessage(error.message); }
   }, [setMessage]);
   useEffect(() => { reload(); }, [reload]);
+
+  // Shown once after each login, only to Users: Staff who are not alumni are never forced through it.
+  useEffect(() => {
+    if (!state || !showLoginPrompt) return;
+    onLoginPromptShown?.();
+    if (user.role === 'user' && state.recordStatus !== 'approved') setDialogOpen(true);
+  }, [state, showLoginPrompt]);
+
   if (!state) return <p className="muted">Loading your record…</p>;
+  const prompt = recordPromptContent(state);
+  const goToRecord = () => document.getElementById('record-wizard')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   return (
     <>
+      {dialogOpen && <RecordPromptDialog content={prompt} onAction={goToRecord} onClose={() => setDialogOpen(false)} />}
+      <RecordPrompt content={prompt} onAction={goToRecord} />
       <section className="grid">
         <article className="card"><h2>Verification progress</h2><ProgressBar status={state.recordStatus} /></article>
         <article className="card">
@@ -483,10 +620,8 @@ function UserArea({ user, setMessage }) {
           </div>
         </article>
       </section>
-      {state.recordStatus !== 'approved' && user.role === 'user' && (
-        <p className="notice">File requests and other features unlock once your record is approved.</p>
-      )}
-      <RecordWizard state={state} reload={reload} setMessage={setMessage} />
+      {user.role === 'user' && <LockedFeatures approved={state.recordStatus === 'approved'} onLockedClick={() => setDialogOpen(true)} />}
+      <RecordWizard user={user} state={state} reload={reload} setMessage={setMessage} />
       <MyRequests requests={state.requests} />
     </>
   );
@@ -1005,6 +1140,14 @@ function App() {
   const [user, setUser] = useState(null);
   const [message, setMessage] = useState('');
   const [checking, setChecking] = useState(true);
+  // True right after a login or email verification, so the record prompt appears once per login.
+  const [justLoggedIn, setJustLoggedIn] = useState(false);
+  const onAuth = useCallback((nextUser) => { setUser(nextUser); setJustLoggedIn(true); }, []);
+  useEffect(() => {
+    try {
+      if (sessionStorage.getItem('sr_record_prompt')) { sessionStorage.removeItem('sr_record_prompt'); setJustLoggedIn(true); }
+    } catch { /* storage unavailable */ }
+  }, []);
 
   useEffect(() => {
     api('/auth/me').then((data) => setUser(data.user)).catch(() => {}).finally(() => setChecking(false));
@@ -1035,7 +1178,7 @@ function App() {
   }
 
   if (checking) return <main className="shell"><p className="muted">Loading Scholars Records…</p></main>;
-  if (window.location.pathname === '/verify-email') return <main className="shell"><VerifyPage onAuth={setUser} /></main>;
+  if (window.location.pathname === '/verify-email') return <main className="shell"><VerifyPage onAuth={onAuth} /></main>;
   if (window.location.pathname === '/reset-password') return <main className="shell"><ResetPasswordPage /></main>;
 
   const eyebrow = !user ? 'LOCAL PROTOTYPE' : user.role === 'super_admin' ? 'SUPER ADMIN DASHBOARD' : user.role === 'staff' ? 'STAFF DASHBOARD' : 'USER DASHBOARD';
@@ -1053,11 +1196,11 @@ function App() {
       {message && <p className="message" role="status">{message}</p>}
       {!user && (
         <div className="grid">
-          <AuthCard onAuth={setUser} setMessage={setMessage} />
+          <AuthCard onAuth={onAuth} setMessage={setMessage} />
           <DevOutbox />
         </div>
       )}
-      {user && user.role === 'user' && <UserArea user={user} setMessage={setMessage} />}
+      {user && user.role === 'user' && <UserArea user={user} setMessage={setMessage} showLoginPrompt={justLoggedIn} onLoginPromptShown={() => setJustLoggedIn(false)} />}
       {user && user.role !== 'user' && <StaffArea user={user} setMessage={setMessage} />}
       <footer><p>No public alumni directory. Your record is visible only to you and authorized Staff.</p></footer>
     </main>
