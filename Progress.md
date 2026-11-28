@@ -91,12 +91,15 @@ Run these in Supabase SQL Editor, in order:
 3. `app/db/migrations/003_phase2_records.sql` — executed
 4. `app/db/migrations/004_audit_append_only.sql` — executed (triggers confirmed present November 28). Makes `audit_logs` append-only with triggers that refuse edits, deletes, and truncation.
 5. `app/db/migrations/005_record_draft_nullable.sql` — executed November 28. The live `user_records` table still had NOT NULL on required fields from an earlier version of 003, so saving a partial draft returned a 500.
+6. `app/db/migrations/006_phase3_file_requests.sql` — executed November 28. File requests, their events, and the `app_settings` table.
 
 Migrations are additive. Future migrations continue with the next number.
 
 ## Current phase
 
-### Phase 2 — User record and verification: implemented, needs end-to-end testing
+**Phases 2 and 3 are complete. Next: Phase 4 (announcements and closure days).** Closure days also finish the Phase 3 Pickup Date rules.
+
+### Phase 2 — User record and verification: complete
 
 Implemented and syntax-checked (not yet exercised end to end against Supabase):
 
@@ -153,7 +156,46 @@ Phase 2's "done when" criteria are met by the API tests.
 - The wizard prefills the first and last name given at sign-up.
 - Checked in the browser with a synthetic account: dialog after verification, autosave, banner wording changing from not started to draft, locked tile opening the dialog, Escape closing it, phone width.
 
-**Phase 2 is complete.** Next: Phase 3 (File Requests).
+**Phase 2 is complete.**
+
+## Phase 3 decisions (November 28)
+
+Final Draft Section 10 defines the File Request flow after Ongoing (Ready for Pickup → Released / Not Collected, Discarded, the 30-day pickup window, 3-day archiving). These open points were decided with the project owner:
+
+- **Open requests per User:** one open request per type. "Open" means `pending`, `ongoing`, or `ready_for_pickup`, so a User can request again after Released, Not Collected, Discarded, or Cancelled. Copies (1–5) cover needing several.
+- **Daily job:** runs inside the Express server (at startup, then on a timer), with a Super Admin "run now" control that accepts a shortened window for testing outside production.
+- **Settings:** office hours, pickup window, and archive delay live in a new `app_settings` table with the spec defaults. The page to edit them comes in Phase 5 as planned.
+- **Time zone:** dates such as "today" and Pickup Dates use Asia/Manila.
+
+## Phase 3 — File Requests: implemented and tested (November 28)
+
+Migration `006_phase3_file_requests.sql` (executed November 28) adds `app_settings`, `file_requests`, `file_request_events`, a reference sequence (`FR-YYYY-NNNNNN`), and a unique index enforcing one open request per type.
+
+Users (approved record only):
+
+- Request a Transcript of Records, Certificate of Graduation, or Other (description required), with 1–5 copies and an optional purpose. Types already open are greyed out in the form.
+- My Requests lists file requests with status ("Ongoing" shows as "Processing"), Pickup Date, Staff reason, and timeline, without Staff identities. Archived requests are hidden behind "Include archived".
+- Cancel while Pending only.
+- Dashboard reminders: "ready for pickup since [date]" with office hours, and a notice when a file was not collected.
+- The File requests tile in Features now opens the request form.
+
+Staff (`file_requests` permission) and Super Admins — File Requests tab:
+
+- Views: Pending, Ongoing, Ready for Pickup, Not Collected (with counts), My Claimed Requests, Handled by Me, Closed, plus "Include archived". Oldest first, summary only until claimed; own requests never appear.
+- Claim, unclaim, Mark Ready for Pickup with a Pickup Date (office days only, not in the past, Asia/Manila), change the Pickup Date, Release (any Staff with the permission, also from Not Collected), Discard with a reason (Pending by any Staff; Ongoing by the claimer or a Super Admin).
+- Super Admin: reassign or unclaim another Staff member's request, and "Run the daily job now" with optional shortened windows (refused in production).
+- Removing a Staff role, or taking away their File Requests permission, returns their claimed requests to Pending.
+- Every claim, unclaim, reassignment, status change, date change, view, and job run is audit-logged; job changes appear as "System" in timelines.
+
+Daily job: runs inside the Express server 10 seconds after startup and then hourly (idempotent). It marks Ready for Pickup requests Not Collected once today is more than `pickup_window_days` (30) after the Pickup Date, and archives Released / Not Collected / Discarded / Cancelled requests `archive_after_days` (3) after they closed. A late Release clears the archive flag so the request is visible again for a few days.
+
+Not built yet (belongs to Phase 4): blocking published closure days in the Pickup Date picker, and flagging requests whose Pickup Date a new closure day covers.
+
+### Phase 3 test results (November 28)
+
+- File request flow: 63/63 API checks pass, covering the plan's "done when" scenario (approved User requests a transcript; one Staff claims it while others see it taken; Ready for Pickup with a valid date; another Staff marks it Released; an untouched request becomes Not Collected after the window, simulated by backdating its Pickup Date) plus permissions, one-open-per-type (including two simultaneous submissions), Pickup Date rules, discard and cancel, unclaim and reassign, Staff removal returning claims, own-request exclusion, archiving, and audit coverage.
+- Phase 2 suites rerun with no regressions: 28/28 user flow, 64/64 Staff flow.
+- Browser: User side checked with a synthetic approved account (Features tile, request form, greyed-out open types, My Requests, Include archived, timelines). The Staff File Requests tab builds but has not been clicked through while logged in as Staff.
 
 ## Review fixes (November 28)
 

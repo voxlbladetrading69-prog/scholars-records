@@ -320,7 +320,7 @@ function documentView(row) {
 
 /* ------------------------------------------------------------------ system */
 
-app.get('/api/health', async (_req, res) => res.json({ application: 'ok', phase: 2, email: { mode: emailMode, simulated: emailMode === 'simulated' }, database: await databaseStatus(), storage: { configured: storageConfigured, bucket: documentsBucket }, nodeEnv, timestamp: new Date().toISOString() }));
+app.get('/api/health', async (_req, res) => res.json({ application: 'ok', phase: 3, email: { mode: emailMode, simulated: emailMode === 'simulated' }, database: await databaseStatus(), storage: { configured: storageConfigured, bucket: documentsBucket }, nodeEnv, timestamp: new Date().toISOString() }));
 
 app.get('/api/phase0/dev-outbox', async (_req, res) => {
   if (emailMode !== 'simulated') return res.status(404).json({ error: 'Dev Outbox is disabled.' });
@@ -500,6 +500,8 @@ app.post('/api/staff/permissions', requireDb, requireAuth, requireRole('super_ad
       if (!found.rowCount) throw new HttpError(400, 'That account is not Staff.');
       await client.query('update public.staff_assignments set account_requests=$2, document_access=$3, record_lookup=$4, record_edit=$5, file_requests=$6, announcements=$7, closure_days=$8, audit_view=$9 where user_id=$1 and ended_at is null',
         [targetId, permissions.accountRequests, permissions.documentAccess, permissions.recordLookup, permissions.recordEdit, permissions.fileRequests, permissions.announcements, permissions.closureDays, permissions.auditView]);
+      // Without File Requests they can no longer act on what they claimed, so it goes back to Pending.
+      if (!permissions.fileRequests) await releaseClaims(client, targetId, req.user.id, 'File Requests permission removed');
       await audit(client, { actorUserId: req.user.id, action: 'staff_permissions_changed', targetType: 'user', targetId, metadata: { permissions } });
     });
     res.json({ message: 'Permissions updated. They apply immediately.', permissions });
@@ -510,15 +512,18 @@ app.post('/api/staff/remove', requireDb, requireAuth, requireRole('super_admin')
   const targetId = req.body?.userId;
   if (targetId === req.user.id) return res.status(400).json({ error: 'You cannot remove your own role.' });
   try {
-    await withTransaction(async (client) => {
+    const returned = await withTransaction(async (client) => {
       const found = await client.query('select id, role from public.users where id = $1 for update', [targetId]);
       if (!found.rowCount || found.rows[0].role !== 'staff') throw new HttpError(400, 'That account is not Staff.');
       await client.query("update public.users set role = 'user', updated_at = now() where id = $1", [targetId]);
       await client.query('update public.staff_assignments set ended_at = now() where user_id = $1 and ended_at is null', [targetId]);
       await client.query('delete from public.auth_sessions where user_id = $1', [targetId]);
-      await audit(client, { actorUserId: req.user.id, action: 'staff_role_removed', targetType: 'user', targetId });
+      // Their claimed file requests go back to Pending (Final Draft, Section 10.5).
+      const returned = await releaseClaims(client, targetId, req.user.id, 'Staff role removed');
+      await audit(client, { actorUserId: req.user.id, action: 'staff_role_removed', targetType: 'user', targetId, metadata: { fileRequestsReturned: returned } });
+      return returned;
     });
-    res.json({ message: 'Staff role removed.' });
+    res.json({ message: returned ? `Staff role removed. ${returned} claimed file request${returned === 1 ? '' : 's'} returned to Pending.` : 'Staff role removed.' });
   } catch (error) { next(error); }
 });
 
@@ -973,6 +978,375 @@ app.put('/api/staff/records/:userId', requireDb, requireAuth, requirePermission(
   } catch (error) { next(error); }
 });
 
+/* ------------------------------------------------------------------ settings */
+
+const DEFAULT_SETTINGS = {
+  office_hours: { days: [1, 2, 3, 4, 5], open: '08:00', close: '17:00' },
+  pickup_window_days: 30,
+  archive_after_days: 3,
+  time_zone: 'Asia/Manila'
+};
+
+async function getSettings(client = pool) {
+  const result = await client.query('select key, value from public.app_settings');
+  return { ...DEFAULT_SETTINGS, ...Object.fromEntries(result.rows.map((row) => [row.key, row.value])) };
+}
+
+/** Today's date (YYYY-MM-DD) in the office's time zone. */
+function officeToday(settings) {
+  return new Intl.DateTimeFormat('en-CA', { timeZone: settings.time_zone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+}
+
+/** 0 = Sunday … 6 = Saturday, for a YYYY-MM-DD date. */
+function weekdayOf(dateString) {
+  return new Date(`${dateString}T00:00:00Z`).getUTCDay();
+}
+
+/**
+ * Pickup Date rules (Final Draft, Section 10.6): office days only, not in the past.
+ * Published closure days are added to this check in Phase 4.
+ */
+function pickupDateError(dateString, settings) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(String(dateString || '')) || Number.isNaN(Date.parse(dateString))) return 'Choose a valid Pickup Date.';
+  if (dateString < officeToday(settings)) return 'The Pickup Date cannot be in the past.';
+  if (!settings.office_hours.days.includes(weekdayOf(dateString))) return 'The office is closed that day. Choose a weekday.';
+  return null;
+}
+
+/* ------------------------------------------------------------------ file requests (Final Draft, Section 10) */
+
+const FILE_REQUEST_TYPES = { transcript: 'Transcript of Records', certificate_of_graduation: 'Certificate of Graduation', other: 'Other' };
+const FILE_OPEN_STATUSES = ['pending', 'ongoing', 'ready_for_pickup'];
+const FILE_CLOSING_STATUSES = ['released', 'not_collected', 'discarded', 'cancelled'];
+const FILE_MAX_COPIES = 5;
+
+async function fileEvent(client, requestId, actorUserId, action, { from = null, to = null, pickupDate = null, reason = null } = {}) {
+  await client.query('insert into public.file_request_events (request_id, actor_user_id, action, from_status, to_status, pickup_date, reason) values ($1,$2,$3,$4,$5,$6,$7)', [requestId, actorUserId, action, from, to, pickupDate, reason]);
+}
+
+function isoDate(value) {
+  if (!value) return null;
+  if (typeof value === 'string') return value.slice(0, 10);
+  // pg returns DATE columns as local-midnight Date objects; rebuild the calendar date from local parts.
+  return `${value.getFullYear()}-${String(value.getMonth() + 1).padStart(2, '0')}-${String(value.getDate()).padStart(2, '0')}`;
+}
+
+// Users never see which Staff member handled their request (Final Draft, Section 8.2).
+function userFileRequestView(row, events) {
+  return {
+    id: row.id, referenceNumber: row.reference_number, requestType: row.request_type, requestTypeLabel: FILE_REQUEST_TYPES[row.request_type],
+    copies: row.copies, purpose: row.purpose, description: row.description, status: row.status, staffReason: row.staff_reason,
+    pickupDate: isoDate(row.pickup_date), readyAt: row.ready_at, closedAt: row.closed_at, archived: Boolean(row.archived_at),
+    createdAt: row.created_at, updatedAt: row.updated_at,
+    timeline: events.map((event) => ({ action: event.action, fromStatus: event.from_status, toStatus: event.to_status, pickupDate: isoDate(event.pickup_date), reason: event.reason, createdAt: event.created_at }))
+  };
+}
+
+app.get('/api/file-requests/meta', requireDb, requireAuth, async (_req, res, next) => {
+  try {
+    const settings = await getSettings();
+    res.json({ types: FILE_REQUEST_TYPES, maxCopies: FILE_MAX_COPIES, officeHours: settings.office_hours, pickupWindowDays: settings.pickup_window_days, today: officeToday(settings), timeZone: settings.time_zone });
+  } catch (error) { next(error); }
+});
+
+app.post('/api/file-requests', requireDb, requireAuth, async (req, res, next) => {
+  const requestType = String(req.body?.requestType || '');
+  const copies = req.body?.copies === undefined || req.body?.copies === '' ? 1 : Number(req.body.copies);
+  const purpose = cleanText(req.body?.purpose, 300);
+  const description = cleanText(req.body?.description, 1000);
+  if (!FILE_REQUEST_TYPES[requestType]) return res.status(400).json({ error: 'Choose a request type.' });
+  if (!Number.isInteger(copies) || copies < 1 || copies > FILE_MAX_COPIES) return res.status(400).json({ error: `Number of copies must be between 1 and ${FILE_MAX_COPIES}.` });
+  if (requestType === 'other' && !description) return res.status(400).json({ error: 'Describe the document you need.' });
+  try {
+    const created = await withTransaction(async (client) => {
+      const status = (await client.query('select record_status from public.users where id = $1', [req.user.id])).rows[0].record_status;
+      if (status !== 'approved') throw new HttpError(403, 'File requests open once your record is approved.', { code: 'RECORD_NOT_APPROVED' });
+      const open = await client.query('select reference_number from public.file_requests where user_id = $1 and request_type = $2 and status = any($3) limit 1', [req.user.id, requestType, FILE_OPEN_STATUSES]);
+      if (open.rowCount) throw new HttpError(409, `You already have an open ${FILE_REQUEST_TYPES[requestType]} request (${open.rows[0].reference_number}).`);
+      const sequence = (await client.query("select nextval('public.file_request_reference_seq') as value")).rows[0].value;
+      const reference = `FR-${new Date().getUTCFullYear()}-${String(sequence).padStart(6, '0')}`;
+      const row = (await client.query('insert into public.file_requests (reference_number, user_id, request_type, copies, purpose, description) values ($1,$2,$3,$4,$5,$6) returning *', [reference, req.user.id, requestType, copies, purpose, requestType === 'other' ? description : null])).rows[0];
+      await fileEvent(client, row.id, req.user.id, 'created', { to: 'pending' });
+      await audit(client, { actorUserId: req.user.id, action: 'file_request_created', targetType: 'file_request', targetId: row.id, metadata: { reference, requestType, copies } });
+      return row;
+    });
+    res.status(201).json({ message: `Request ${created.reference_number} submitted.`, request: userFileRequestView(created, []) });
+  } catch (error) {
+    // The unique index is the final guard against two requests submitted at the same moment.
+    if (error.code === '23505' && error.constraint === 'file_requests_one_open_per_type') return res.status(409).json({ error: `You already have an open ${FILE_REQUEST_TYPES[requestType]} request.` });
+    next(error);
+  }
+});
+
+app.get('/api/file-requests/me', requireDb, requireAuth, async (req, res, next) => {
+  const includeArchived = req.query.includeArchived === '1';
+  try {
+    const requests = await pool.query(`select * from public.file_requests where user_id = $1 ${includeArchived ? '' : 'and archived_at is null'} order by created_at desc`, [req.user.id]);
+    const events = await pool.query('select e.* from public.file_request_events e join public.file_requests r on r.id = e.request_id where r.user_id = $1 order by e.created_at asc, e.id asc', [req.user.id]);
+    const archivedCount = includeArchived ? null : (await pool.query('select count(*)::int as n from public.file_requests where user_id = $1 and archived_at is not null', [req.user.id])).rows[0].n;
+    res.json({ requests: requests.rows.map((row) => userFileRequestView(row, events.rows.filter((event) => event.request_id === row.id))), archivedCount });
+  } catch (error) { next(error); }
+});
+
+app.post('/api/file-requests/:id/cancel', requireDb, requireAuth, async (req, res, next) => {
+  try {
+    await withTransaction(async (client) => {
+      const found = await client.query('select * from public.file_requests where id = $1 and user_id = $2 for update', [req.params.id, req.user.id]);
+      if (!found.rowCount) throw new HttpError(404, 'Request not found.');
+      if (found.rows[0].status !== 'pending') throw new HttpError(409, 'Only a Pending request can be cancelled. A Staff member is already working on this one.');
+      await client.query("update public.file_requests set status = 'cancelled', closed_at = now(), updated_at = now() where id = $1", [req.params.id]);
+      await fileEvent(client, req.params.id, req.user.id, 'cancelled', { from: 'pending', to: 'cancelled' });
+      await audit(client, { actorUserId: req.user.id, action: 'file_request_cancelled', targetType: 'file_request', targetId: req.params.id });
+    });
+    res.json({ message: 'Request cancelled.' });
+  } catch (error) { next(error); }
+});
+
+/* ---- staff side */
+
+const STAFF_FILE_VIEWS = {
+  pending: { where: "fr.status = 'pending'" },
+  ongoing: { where: "fr.status = 'ongoing'" },
+  ready_for_pickup: { where: "fr.status = 'ready_for_pickup'" },
+  not_collected: { where: "fr.status = 'not_collected'" },
+  mine: { where: "fr.status = 'ongoing' and fr.claimed_by = $1" },
+  handled: { where: 'fr.handled_by = $1' },
+  closed: { where: "fr.status in ('released', 'discarded', 'cancelled')" }
+};
+
+const STAFF_NAME_SQL = (alias) => `coalesce(nullif(trim(coalesce(${alias}p.first_name,'') || ' ' || coalesce(${alias}p.last_name,'')), ''), ${alias}u.email)`;
+
+async function loadFileRequestForStaff(client, id, staffUserId, { lock = false } = {}) {
+  const found = await client.query(`select * from public.file_requests where id = $1${lock ? ' for update' : ''}`, [id]);
+  if (!found.rowCount) throw new HttpError(404, 'File request not found.');
+  if (found.rows[0].user_id === staffUserId) throw new HttpError(403, 'You cannot handle your own file request.');
+  return found.rows[0];
+}
+
+/** Full details open to the Staff member who claimed it, to Super Admins, and to anyone once it has left Ongoing. */
+function canSeeFileDetails(row, user) {
+  if (user.role === 'super_admin') return true;
+  if (row.status === 'pending') return false;
+  if (row.status === 'ongoing') return row.claimed_by === user.id;
+  return true;
+}
+
+app.get('/api/staff/file-requests', requireDb, requireAuth, requirePermission('file_requests'), async (req, res, next) => {
+  const view = STAFF_FILE_VIEWS[req.query.view] ? req.query.view : 'pending';
+  const includeArchived = req.query.includeArchived === '1' || view === 'closed';
+  try {
+    // Summary only: reference, type, date, status, and who claimed it (Final Draft, Section 10.5).
+    const result = await pool.query(`
+      select fr.id, fr.reference_number, fr.request_type, fr.copies, fr.status, fr.created_at, fr.updated_at, fr.pickup_date, fr.claimed_by, fr.archived_at,
+             case when fr.claimed_by is null then null else ${STAFF_NAME_SQL('c')} end as claimed_by_name
+      from public.file_requests fr
+      left join public.users cu on cu.id = fr.claimed_by
+      left join public.user_profiles cp on cp.user_id = fr.claimed_by
+      where ${STAFF_FILE_VIEWS[view].where} and fr.user_id <> $1 ${includeArchived ? '' : 'and fr.archived_at is null'}
+      order by fr.created_at asc
+      limit 200`, [req.user.id]);
+    const counts = await pool.query("select status, count(*)::int as n from public.file_requests where user_id <> $1 and archived_at is null and status in ('pending','ongoing','ready_for_pickup','not_collected') group by status", [req.user.id]);
+    res.json({
+      view,
+      counts: Object.fromEntries(counts.rows.map((row) => [row.status, row.n])),
+      requests: result.rows.map((row) => ({ id: row.id, referenceNumber: row.reference_number, requestType: row.request_type, requestTypeLabel: FILE_REQUEST_TYPES[row.request_type], copies: row.copies, status: row.status, createdAt: row.created_at, updatedAt: row.updated_at, pickupDate: isoDate(row.pickup_date), claimedByName: row.claimed_by_name, claimedByMe: row.claimed_by === req.user.id, archived: Boolean(row.archived_at) }))
+    });
+  } catch (error) { next(error); }
+});
+
+app.get('/api/staff/file-requests/:id', requireDb, requireAuth, requirePermission('file_requests'), async (req, res, next) => {
+  try {
+    const detail = await withTransaction(async (client) => {
+      const row = await loadFileRequestForStaff(client, req.params.id, req.user.id);
+      const claimer = row.claimed_by ? (await client.query(`select ${STAFF_NAME_SQL('c')} as name from public.users cu left join public.user_profiles cp on cp.user_id = cu.id where cu.id = $1`, [row.claimed_by])).rows[0]?.name : null;
+      const summary = { id: row.id, referenceNumber: row.reference_number, requestType: row.request_type, requestTypeLabel: FILE_REQUEST_TYPES[row.request_type], status: row.status, createdAt: row.created_at, claimedByName: claimer, claimedByMe: row.claimed_by === req.user.id, pickupDate: isoDate(row.pickup_date), archived: Boolean(row.archived_at) };
+      if (!canSeeFileDetails(row, req.user)) return { summary, details: null };
+      const requester = (await client.query('select u.email, r.first_name, r.middle_name, r.last_name, r.name_suffix, r.student_alumni_id, r.college_department_program, r.graduation_year, r.academic_status from public.users u left join public.user_records r on r.user_id = u.id where u.id = $1', [row.user_id])).rows[0];
+      const events = await client.query(`select e.action, e.from_status, e.to_status, e.pickup_date, e.reason, e.created_at, case when e.actor_user_id is null then 'System' else ${STAFF_NAME_SQL('c')} end as actor
+        from public.file_request_events e left join public.users cu on cu.id = e.actor_user_id left join public.user_profiles cp on cp.user_id = cu.id
+        where e.request_id = $1 order by e.created_at asc, e.id asc`, [row.id]);
+      await audit(client, { actorUserId: req.user.id, action: 'file_request_viewed', targetType: 'file_request', targetId: row.id, metadata: { subjectUserId: row.user_id } });
+      return {
+        summary,
+        details: {
+          copies: row.copies, purpose: row.purpose, description: row.description, staffReason: row.staff_reason, readyAt: row.ready_at, closedAt: row.closed_at,
+          requester: { email: requester.email, name: [requester.first_name, requester.middle_name, requester.last_name, requester.name_suffix].filter(Boolean).join(' '), studentAlumniId: requester.student_alumni_id, collegeDepartmentProgram: requester.college_department_program, graduationYear: requester.graduation_year, academicStatus: requester.academic_status },
+          timeline: events.rows.map((event) => ({ action: event.action, fromStatus: event.from_status, toStatus: event.to_status, pickupDate: isoDate(event.pickup_date), reason: event.reason, actor: event.actor, createdAt: event.created_at }))
+        }
+      };
+    });
+    res.json(detail);
+  } catch (error) { next(error); }
+});
+
+/** Runs one Staff action on a locked file request inside a transaction. */
+function fileAction(handler) {
+  return async (req, res, next) => {
+    try {
+      const message = await withTransaction(async (client) => {
+        const row = await loadFileRequestForStaff(client, req.params.id, req.user.id, { lock: true });
+        return handler(client, row, req);
+      });
+      res.json({ message });
+    } catch (error) { next(error); }
+  };
+}
+
+function requireClaimer(row, user) {
+  if (row.status !== 'ongoing') throw new HttpError(409, 'This request is not Ongoing.');
+  if (row.claimed_by !== user.id) throw new HttpError(403, 'Only the Staff member who claimed this request can do that.');
+}
+
+const staffFile = [requireDb, requireAuth, requirePermission('file_requests')];
+
+app.post('/api/staff/file-requests/:id/claim', ...staffFile, fileAction(async (client, row, req) => {
+  if (row.status !== 'pending') throw new HttpError(409, row.status === 'ongoing' ? 'Another Staff member already claimed this request.' : 'Only a Pending request can be claimed.');
+  await client.query("update public.file_requests set status = 'ongoing', claimed_by = $2, claimed_at = now(), updated_at = now() where id = $1", [row.id, req.user.id]);
+  await fileEvent(client, row.id, req.user.id, 'claimed', { from: 'pending', to: 'ongoing' });
+  await audit(client, { actorUserId: req.user.id, action: 'file_request_claimed', targetType: 'file_request', targetId: row.id });
+  return 'Request claimed. It is now Ongoing.';
+}));
+
+app.post('/api/staff/file-requests/:id/unclaim', ...staffFile, fileAction(async (client, row, req) => {
+  if (row.status !== 'ongoing') throw new HttpError(409, 'Only an Ongoing request can be unclaimed.');
+  if (row.claimed_by !== req.user.id && req.user.role !== 'super_admin') throw new HttpError(403, 'Only the Staff member who claimed it, or a Super Admin, can unclaim it.');
+  await client.query("update public.file_requests set status = 'pending', claimed_by = null, claimed_at = null, updated_at = now() where id = $1", [row.id]);
+  await fileEvent(client, row.id, req.user.id, 'unclaimed', { from: 'ongoing', to: 'pending' });
+  await audit(client, { actorUserId: req.user.id, action: 'file_request_unclaimed', targetType: 'file_request', targetId: row.id, metadata: { previousClaimer: row.claimed_by } });
+  return 'Request unclaimed. It is back in Pending.';
+}));
+
+app.get('/api/staff/file-requests-assignees', requireDb, requireAuth, requireRole('super_admin'), async (_req, res, next) => {
+  try {
+    const result = await pool.query(`select u.id, u.role, ${STAFF_NAME_SQL('')} as name from public.users u left join public.user_profiles p on p.user_id = u.id
+      left join public.staff_assignments sa on sa.user_id = u.id and sa.ended_at is null
+      where u.account_status = 'active' and (u.role = 'super_admin' or (u.role = 'staff' and sa.file_requests)) order by name`);
+    res.json({ assignees: result.rows });
+  } catch (error) { next(error); }
+});
+
+app.post('/api/staff/file-requests/:id/reassign', requireDb, requireAuth, requireRole('super_admin'), fileAction(async (client, row, req) => {
+  if (row.status !== 'ongoing') throw new HttpError(409, 'Only an Ongoing (claimed) request can be reassigned.');
+  const targetId = req.body?.staffUserId;
+  if (targetId === row.user_id) throw new HttpError(400, 'A request cannot be assigned to the person who made it.');
+  if (targetId === row.claimed_by) throw new HttpError(400, 'That Staff member already has this request.');
+  const target = await client.query(`select u.id from public.users u left join public.staff_assignments sa on sa.user_id = u.id and sa.ended_at is null
+    where u.id = $1 and u.account_status = 'active' and (u.role = 'super_admin' or (u.role = 'staff' and sa.file_requests))`, [targetId]);
+  if (!target.rowCount) throw new HttpError(400, 'Choose an active Staff member with the File Requests permission.');
+  await client.query('update public.file_requests set claimed_by = $2, claimed_at = now(), updated_at = now() where id = $1', [row.id, targetId]);
+  await fileEvent(client, row.id, req.user.id, 'reassigned', { from: 'ongoing', to: 'ongoing' });
+  await audit(client, { actorUserId: req.user.id, action: 'file_request_reassigned', targetType: 'file_request', targetId: row.id, metadata: { from: row.claimed_by, to: targetId } });
+  return 'Request reassigned.';
+}));
+
+app.post('/api/staff/file-requests/:id/ready', ...staffFile, fileAction(async (client, row, req) => {
+  requireClaimer(row, req.user);
+  const pickupDate = String(req.body?.pickupDate || '');
+  const dateError = pickupDateError(pickupDate, await getSettings(client));
+  if (dateError) throw new HttpError(400, dateError);
+  await client.query("update public.file_requests set status = 'ready_for_pickup', pickup_date = $2, ready_at = now(), handled_by = $3, updated_at = now() where id = $1", [row.id, pickupDate, req.user.id]);
+  await fileEvent(client, row.id, req.user.id, 'ready_for_pickup', { from: 'ongoing', to: 'ready_for_pickup', pickupDate });
+  await audit(client, { actorUserId: req.user.id, action: 'file_request_ready', targetType: 'file_request', targetId: row.id, metadata: { pickupDate } });
+  return `Marked Ready for Pickup from ${pickupDate}.`;
+}));
+
+app.post('/api/staff/file-requests/:id/pickup-date', ...staffFile, fileAction(async (client, row, req) => {
+  if (row.status !== 'ready_for_pickup') throw new HttpError(409, 'The Pickup Date can only be changed while the request is Ready for Pickup.');
+  const pickupDate = String(req.body?.pickupDate || '');
+  const dateError = pickupDateError(pickupDate, await getSettings(client));
+  if (dateError) throw new HttpError(400, dateError);
+  const previous = isoDate(row.pickup_date);
+  if (pickupDate === previous) throw new HttpError(400, 'That is already the Pickup Date.');
+  const reason = cleanText(req.body?.reason, 500);
+  await client.query('update public.file_requests set pickup_date = $2, updated_at = now() where id = $1', [row.id, pickupDate]);
+  await fileEvent(client, row.id, req.user.id, 'pickup_date_changed', { from: 'ready_for_pickup', to: 'ready_for_pickup', pickupDate, reason });
+  await audit(client, { actorUserId: req.user.id, action: 'file_request_pickup_date_changed', targetType: 'file_request', targetId: row.id, metadata: { from: previous, to: pickupDate } });
+  return `Pickup Date changed to ${pickupDate}.`;
+}));
+
+app.post('/api/staff/file-requests/:id/release', ...staffFile, fileAction(async (client, row, req) => {
+  // Any Staff member with file_requests may release, since the user may arrive while the claimer is away.
+  if (!['ready_for_pickup', 'not_collected'].includes(row.status)) throw new HttpError(409, 'Only a request that is Ready for Pickup or Not Collected can be released.');
+  // Released restarts the archive delay, so a late release stays visible for a few days.
+  await client.query("update public.file_requests set status = 'released', closed_at = now(), archived_at = null, updated_at = now() where id = $1", [row.id]);
+  await fileEvent(client, row.id, req.user.id, 'released', { from: row.status, to: 'released' });
+  await audit(client, { actorUserId: req.user.id, action: 'file_request_released', targetType: 'file_request', targetId: row.id, metadata: { from: row.status } });
+  return 'Marked Released. The request is complete.';
+}));
+
+app.post('/api/staff/file-requests/:id/discard', ...staffFile, fileAction(async (client, row, req) => {
+  const reason = cleanText(req.body?.reason, 1000);
+  if (!reason) throw new HttpError(400, 'A reason is required to discard a request. The user will see it.');
+  if (row.status === 'ongoing') {
+    if (row.claimed_by !== req.user.id && req.user.role !== 'super_admin') throw new HttpError(403, 'Only the Staff member who claimed this request can discard it.');
+  } else if (row.status !== 'pending') {
+    throw new HttpError(409, 'Only a Pending or Ongoing request can be discarded.');
+  }
+  await client.query("update public.file_requests set status = 'discarded', staff_reason = $2, handled_by = $3, closed_at = now(), updated_at = now() where id = $1", [row.id, reason, req.user.id]);
+  await fileEvent(client, row.id, req.user.id, 'discarded', { from: row.status, to: 'discarded', reason });
+  await audit(client, { actorUserId: req.user.id, action: 'file_request_discarded', targetType: 'file_request', targetId: row.id, metadata: { from: row.status, reason } });
+  return 'Request discarded. The user can see your reason.';
+}));
+
+/** Returns a Staff member's Ongoing requests to Pending (role removed, or File Requests permission taken away). */
+async function releaseClaims(client, staffUserId, actorUserId, reason) {
+  const claimed = await client.query("update public.file_requests set status = 'pending', claimed_by = null, claimed_at = null, updated_at = now() where claimed_by = $1 and status = 'ongoing' returning id", [staffUserId]);
+  for (const row of claimed.rows) {
+    await fileEvent(client, row.id, actorUserId, 'unclaimed', { from: 'ongoing', to: 'pending', reason });
+    await audit(client, { actorUserId, action: 'file_request_unclaimed', targetType: 'file_request', targetId: row.id, metadata: { previousClaimer: staffUserId, reason } });
+  }
+  return claimed.rowCount;
+}
+
+/* ---- daily job: pickup window and archiving (Final Draft, Sections 10.3 and 10.4) */
+
+async function runFileRequestMaintenance({ pickupWindowDays, archiveAfterDays, actorUserId = null } = {}) {
+  return withTransaction(async (client) => {
+    await client.query("select pg_advisory_xact_lock(hashtext('scholars-records-file-maintenance'))");
+    const settings = await getSettings(client);
+    const windowDays = Number.isInteger(pickupWindowDays) ? pickupWindowDays : Number(settings.pickup_window_days);
+    const archiveDays = Number.isInteger(archiveAfterDays) ? archiveAfterDays : Number(settings.archive_after_days);
+    const today = officeToday(settings);
+    // Still Ready for Pickup more than the window after the Pickup Date → Not Collected.
+    const expired = await client.query(`update public.file_requests set status = 'not_collected', closed_at = now(), updated_at = now()
+      where status = 'ready_for_pickup' and pickup_date + $1::int < $2::date returning id`, [windowDays, today]);
+    for (const row of expired.rows) {
+      await fileEvent(client, row.id, null, 'not_collected', { from: 'ready_for_pickup', to: 'not_collected', reason: `Not collected within ${windowDays} days of the Pickup Date.` });
+      await audit(client, { actorUserId, action: 'file_request_not_collected', targetType: 'file_request', targetId: row.id, metadata: { windowDays, source: actorUserId ? 'manual_run' : 'daily_job' } });
+    }
+    const archived = await client.query(`update public.file_requests set archived_at = now()
+      where archived_at is null and status = any($1) and closed_at <= now() - make_interval(days => $2::int) returning id`, [FILE_CLOSING_STATUSES, archiveDays]);
+    if (expired.rowCount || archived.rowCount || actorUserId) {
+      await audit(client, { actorUserId, action: 'file_request_maintenance_run', metadata: { notCollected: expired.rowCount, archived: archived.rowCount, windowDays, archiveDays, source: actorUserId ? 'manual_run' : 'daily_job' } });
+    }
+    return { notCollected: expired.rowCount, archived: archived.rowCount, windowDays, archiveDays };
+  });
+}
+
+app.post('/api/admin/jobs/file-requests', requireDb, requireAuth, requireRole('super_admin'), async (req, res, next) => {
+  // Shortened windows are for testing only and are refused in production.
+  const override = (value) => (value === undefined || value === null || value === '' ? undefined : Number(value));
+  const pickupWindowDays = override(req.body?.pickupWindowDays);
+  const archiveAfterDays = override(req.body?.archiveAfterDays);
+  if ((pickupWindowDays !== undefined || archiveAfterDays !== undefined) && nodeEnv === 'production') return res.status(403).json({ error: 'Test windows cannot be used in production.' });
+  if ([pickupWindowDays, archiveAfterDays].some((value) => value !== undefined && (!Number.isInteger(value) || value < 0 || value > 365))) return res.status(400).json({ error: 'Windows must be whole days between 0 and 365.' });
+  try {
+    const result = await runFileRequestMaintenance({ pickupWindowDays, archiveAfterDays, actorUserId: req.user.id });
+    res.json({ message: `Job ran: ${result.notCollected} marked Not Collected, ${result.archived} archived.`, ...result });
+  } catch (error) { next(error); }
+});
+
+function scheduleFileRequestMaintenance() {
+  if (!pool) return;
+  const run = () => runFileRequestMaintenance()
+    .then((result) => { if (result.notCollected || result.archived) console.log(`[daily-job] ${result.notCollected} not collected, ${result.archived} archived`); })
+    .catch((error) => console.error('[daily-job] failed:', error.message));
+  // Once shortly after startup, then every hour. The job is idempotent, so running it more than daily is safe
+  // and keeps it on time even when the prototype server is not running around the clock.
+  setTimeout(run, 10_000);
+  setInterval(run, 60 * 60 * 1000);
+}
+
 /* ------------------------------------------------------------------ errors */
 
 app.use((error, _req, res, _next) => {
@@ -984,6 +1358,8 @@ app.use((error, _req, res, _next) => {
   res.status(500).json({ error: 'Unexpected server error.' });
 });
 app.use((_req, res) => res.status(404).json({ error: 'Not found' }));
+
+scheduleFileRequestMaintenance();
 
 app.listen(port, '127.0.0.1', () => {
   console.log(`Scholars Records API listening on http://127.0.0.1:${port}`);

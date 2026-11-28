@@ -58,9 +58,43 @@ function Pill({ children, tone = 'ok' }) {
   return <span className={`pill pill-${tone}`}>{children}</span>;
 }
 
+const FILE_STATUS_LABELS = {
+  pending: 'Pending', ongoing: 'Ongoing', ready_for_pickup: 'Ready for Pickup', released: 'Released',
+  not_collected: 'Not Collected', discarded: 'Discarded', cancelled: 'Cancelled'
+};
+// Users see Ongoing as "Processing" (Final Draft, Section 10.2).
+const USER_FILE_STATUS_LABELS = { ...FILE_STATUS_LABELS, ongoing: 'Processing' };
+const FILE_EVENT_LABELS = {
+  created: 'Requested', claimed: 'Claimed', unclaimed: 'Unclaimed (back to Pending)', reassigned: 'Reassigned',
+  ready_for_pickup: 'Ready for Pickup', pickup_date_changed: 'Pickup Date changed', released: 'Released',
+  not_collected: 'Not Collected', discarded: 'Discarded', cancelled: 'Cancelled'
+};
+const USER_FILE_EVENT_LABELS = { ...FILE_EVENT_LABELS, claimed: 'Processing started', unclaimed: 'Back in the queue', reassigned: 'Processing' };
+const WEEKDAY_NAMES = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+
+/** Formats a calendar date (YYYY-MM-DD) without shifting it across time zones. */
+function formatDay(value) {
+  if (!value) return '';
+  const [year, month, day] = value.split('-').map(Number);
+  return new Date(year, month - 1, day).toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' });
+}
+
+function formatClock(value) {
+  const [hours, minutes] = value.split(':').map(Number);
+  return new Date(2000, 0, 1, hours, minutes).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+}
+
+function officeHoursText(hours) {
+  if (!hours) return '';
+  const days = [...hours.days].sort();
+  const contiguous = days.every((day, index) => index === 0 || day === days[index - 1] + 1);
+  const dayText = contiguous && days.length > 1 ? `${WEEKDAY_NAMES[days[0]]} to ${WEEKDAY_NAMES[days[days.length - 1]]}` : days.map((day) => WEEKDAY_NAMES[day]).join(', ');
+  return `${dayText}, ${formatClock(hours.open)} to ${formatClock(hours.close)}`;
+}
+
 function statusTone(status) {
-  if (['approved', 'completed'].includes(status)) return 'ok';
-  if (['needs_correction', 'rejected'].includes(status)) return 'bad';
+  if (['approved', 'completed', 'ready_for_pickup', 'released'].includes(status)) return 'ok';
+  if (['needs_correction', 'rejected', 'discarded', 'not_collected'].includes(status)) return 'bad';
   if (['not_started', 'draft', 'cancelled'].includes(status)) return 'neutral';
   return 'warn';
 }
@@ -459,12 +493,54 @@ function DocumentsSection({ setMessage }) {
   );
 }
 
-function MyRequests({ requests }) {
+function MyRequests({ requests, fileRequests = [], archivedCount = 0, includeArchived = false, onToggleArchived, onCancelFile }) {
   const [open, setOpen] = useState(null);
   return (
     <section className="card">
-      <h2>My Requests</h2>
-      {requests.length === 0 ? <p className="empty">You have not made any requests yet.</p> : (
+      <div className="card-heading">
+        <h2>My Requests</h2>
+        {onToggleArchived && (archivedCount > 0 || includeArchived) && (
+          <label className="check small"><input type="checkbox" checked={includeArchived} onChange={(e) => onToggleArchived(e.target.checked)} /> Include archived{!includeArchived && archivedCount ? ` (${archivedCount})` : ''}</label>
+        )}
+      </div>
+      {fileRequests.length > 0 && (
+        <>
+          <h3>File requests</h3>
+          <ul className="list">
+            {fileRequests.map((request) => (
+              <li key={request.id} className="request-item">
+                <button type="button" className="list-row as-button" onClick={() => setOpen(open === request.id ? null : request.id)}>
+                  <span>
+                    <strong>{request.referenceNumber} · {request.requestTypeLabel}{request.copies > 1 ? ` × ${request.copies}` : ''}</strong>
+                    <small>Requested {formatDate(request.createdAt)}{request.pickupDate && ['ready_for_pickup', 'not_collected'].includes(request.status) ? ` · Pickup from ${formatDay(request.pickupDate)}` : ''}{request.archived ? ' · archived' : ''}</small>
+                  </span>
+                  <Pill tone={statusTone(request.status)}>{USER_FILE_STATUS_LABELS[request.status]}</Pill>
+                </button>
+                {open === request.id && (
+                  <div className="timeline">
+                    {request.description && <p className="muted small">Document needed: {request.description}</p>}
+                    {request.purpose && <p className="muted small">Purpose: {request.purpose}</p>}
+                    {request.staffReason && <p className="message">Staff reason: {request.staffReason}</p>}
+                    <ol>
+                      {request.timeline.map((event, index) => (
+                        <li key={index}>
+                          <strong>{USER_FILE_EVENT_LABELS[event.action] || event.action}{event.pickupDate ? ` · ${formatDay(event.pickupDate)}` : ''}</strong>
+                          <small>{formatDate(event.createdAt)}{event.reason ? ` · ${event.reason}` : ''}</small>
+                        </li>
+                      ))}
+                    </ol>
+                    {request.status === 'pending' && onCancelFile && (
+                      <div className="button-row"><button type="button" className="secondary" onClick={() => onCancelFile(request)}>Cancel this request</button></div>
+                    )}
+                  </div>
+                )}
+              </li>
+            ))}
+          </ul>
+          {requests.length > 0 && <h3>Account requests</h3>}
+        </>
+      )}
+      {requests.length === 0 && fileRequests.length === 0 ? <p className="empty">You have not made any requests yet.</p> : requests.length === 0 ? null : (
         <ul className="list">
           {requests.map((request) => (
             <li key={request.id} className="request-item">
@@ -564,7 +640,10 @@ const USER_FEATURES = [
   { key: 'sharing', label: 'Sharing and privacy', detail: 'Choose what may be shared about you.' }
 ];
 
-function LockedFeatures({ approved, onLockedClick }) {
+// Features already built; the others arrive in Phase 5.
+const AVAILABLE_FEATURES = ['file_requests'];
+
+function LockedFeatures({ approved, onLockedClick, onOpen }) {
   return (
     <section className="card">
       <h2>Features</h2>
@@ -572,10 +651,10 @@ function LockedFeatures({ approved, onLockedClick }) {
       <ul className="feature-grid">
         {USER_FEATURES.map((feature) => (
           <li key={feature.key}>
-            <button type="button" className={`feature-tile${approved ? '' : ' locked'}`} aria-disabled={!approved} onClick={() => (approved ? null : onLockedClick())}>
+            <button type="button" className={`feature-tile${approved ? '' : ' locked'}`} aria-disabled={!approved || !AVAILABLE_FEATURES.includes(feature.key)} onClick={() => (!approved ? onLockedClick() : AVAILABLE_FEATURES.includes(feature.key) ? onOpen?.(feature.key) : null)}>
               <strong>{feature.label}</strong>
               <small>{feature.detail}</small>
-              <Pill tone={approved ? 'neutral' : 'warn'}>{approved ? 'Coming soon' : 'Locked'}</Pill>
+              {!approved ? <Pill tone="warn">Locked</Pill> : AVAILABLE_FEATURES.includes(feature.key) ? <Pill tone="ok">Open</Pill> : <Pill tone="neutral">Coming soon</Pill>}
             </button>
           </li>
         ))}
@@ -584,16 +663,100 @@ function LockedFeatures({ approved, onLockedClick }) {
   );
 }
 
+function PickupReminders({ fileRequests, meta }) {
+  const ready = fileRequests.filter((request) => request.status === 'ready_for_pickup');
+  const missed = fileRequests.filter((request) => request.status === 'not_collected' && !request.archived);
+  if (!ready.length && !missed.length) return null;
+  return (
+    <section className="pickup-reminders">
+      {ready.map((request) => (
+        <div key={request.id} className="record-prompt record-prompt-action">
+          <div>
+            <h2>{request.requestTypeLabel} ready for pickup</h2>
+            <p>Your file ({request.referenceNumber}) is ready for pickup since {formatDay(request.pickupDate)}. Bring a valid ID to the Registrar / Alumni Office{meta ? `, open ${officeHoursText(meta.officeHours)}` : ''}.</p>
+          </div>
+        </div>
+      ))}
+      {missed.map((request) => (
+        <div key={request.id} className="record-prompt record-prompt-feedback">
+          <div>
+            <h2>{request.requestTypeLabel} not collected</h2>
+            <p>Your file ({request.referenceNumber}) was not picked up within the pickup window. You can make a new request, or ask the office whether they still have it.</p>
+          </div>
+        </div>
+      ))}
+    </section>
+  );
+}
+
+function FileRequestForm({ meta, fileRequests, onCreated, setMessage }) {
+  const [form, setForm] = useState({ requestType: '', copies: '1', purpose: '', description: '' });
+  const [busy, setBusy] = useState(false);
+  const update = (key) => (event) => setForm({ ...form, [key]: event.target.value });
+  const openTypes = new Set(fileRequests.filter((request) => ['pending', 'ongoing', 'ready_for_pickup'].includes(request.status)).map((request) => request.requestType));
+
+  async function submit(event) {
+    event.preventDefault();
+    setBusy(true);
+    try {
+      const data = await post('/file-requests', { ...form, copies: Number(form.copies) });
+      setMessage(data.message);
+      setForm({ requestType: '', copies: '1', purpose: '', description: '' });
+      await onCreated();
+    } catch (error) { setMessage(error.message); }
+    finally { setBusy(false); }
+  }
+
+  if (!meta) return null;
+  return (
+    <section className="card" id="file-request-form">
+      <div className="card-heading">
+        <div>
+          <h2>Request a file</h2>
+          <p className="muted">Files are picked up at the Registrar / Alumni Office ({officeHoursText(meta.officeHours)}). There are no fees or delivery in this prototype.</p>
+        </div>
+      </div>
+      <form className="form" onSubmit={submit}>
+        <div className="form-row">
+          <label>Document *
+            <select required value={form.requestType} onChange={update('requestType')}>
+              <option value="">Choose one</option>
+              {Object.entries(meta.types).map(([value, label]) => <option key={value} value={value} disabled={openTypes.has(value)}>{label}{openTypes.has(value) ? ' (already requested)' : ''}</option>)}
+            </select>
+          </label>
+          <label>Number of copies *
+            <input type="number" min={1} max={meta.maxCopies} required value={form.copies} onChange={update('copies')} />
+          </label>
+        </div>
+        {form.requestType === 'other' && (
+          <label>Which document do you need? *<textarea required value={form.description} onChange={update('description')} /><small>The office may not be able to provide every document. If not, Staff will tell you why.</small></label>
+        )}
+        <label>Purpose (optional)<input value={form.purpose} onChange={update('purpose')} placeholder="For example, employment or further studies" /></label>
+        <div className="button-row"><button disabled={busy || !form.requestType}>{busy ? 'Submitting…' : 'Submit request'}</button></div>
+      </form>
+    </section>
+  );
+}
+
 function UserArea({ user, setMessage, showLoginPrompt = false, onLoginPromptShown }) {
   const [state, setState] = useState(null);
   const [dialogOpen, setDialogOpen] = useState(false);
+  const [includeArchived, setIncludeArchived] = useState(false);
+  const [meta, setMeta] = useState(null);
   const reload = useCallback(async () => {
     try {
-      const [recordData, requestData] = await Promise.all([api('/records/me'), api('/requests/me')]);
-      setState({ ...recordData, requests: requestData.requests, latestRequest: requestData.requests.find((item) => item.requestType === 'verification') || null });
+      const [recordData, requestData, fileData] = await Promise.all([api('/records/me'), api('/requests/me'), api(`/file-requests/me${includeArchived ? '?includeArchived=1' : ''}`)]);
+      setState({ ...recordData, requests: requestData.requests, latestRequest: requestData.requests.find((item) => item.requestType === 'verification') || null, fileRequests: fileData.requests, archivedCount: fileData.archivedCount || 0 });
     } catch (error) { setMessage(error.message); }
-  }, [setMessage]);
+  }, [setMessage, includeArchived]);
   useEffect(() => { reload(); }, [reload]);
+  useEffect(() => { api('/file-requests/meta').then(setMeta).catch(() => {}); }, []);
+
+  async function cancelFile(request) {
+    if (!window.confirm(`Cancel ${request.referenceNumber}? You can make a new request later.`)) return;
+    try { setMessage((await post(`/file-requests/${request.id}/cancel`)).message); await reload(); }
+    catch (error) { setMessage(error.message); await reload(); }
+  }
 
   // Shown once after each login, only to Users: Staff who are not alumni are never forced through it.
   useEffect(() => {
@@ -604,6 +767,7 @@ function UserArea({ user, setMessage, showLoginPrompt = false, onLoginPromptShow
 
   if (!state) return <p className="muted">Loading your record…</p>;
   const prompt = recordPromptContent(state);
+  const approved = state.recordStatus === 'approved';
   const goToRecord = () => document.getElementById('record-wizard')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   return (
     <>
@@ -620,9 +784,11 @@ function UserArea({ user, setMessage, showLoginPrompt = false, onLoginPromptShow
           </div>
         </article>
       </section>
-      {user.role === 'user' && <LockedFeatures approved={state.recordStatus === 'approved'} onLockedClick={() => setDialogOpen(true)} />}
+      <PickupReminders fileRequests={state.fileRequests} meta={meta} />
+      {user.role === 'user' && <LockedFeatures approved={approved} onLockedClick={() => setDialogOpen(true)} onOpen={() => document.getElementById('file-request-form')?.scrollIntoView({ behavior: 'smooth', block: 'start' })} />}
+      {approved && <FileRequestForm meta={meta} fileRequests={state.fileRequests} onCreated={reload} setMessage={setMessage} />}
       <RecordWizard user={user} state={state} reload={reload} setMessage={setMessage} />
-      <MyRequests requests={state.requests} />
+      <MyRequests requests={state.requests} fileRequests={state.fileRequests} archivedCount={state.archivedCount} includeArchived={includeArchived} onToggleArchived={setIncludeArchived} onCancelFile={cancelFile} />
     </>
   );
 }
@@ -850,6 +1016,259 @@ function AccountRequestsPanel({ currentUser, setMessage }) {
           ))}
         </ul>
       )}
+    </section>
+  );
+}
+
+/* ------------------------------------------------------------------ staff: file requests */
+
+const FILE_VIEWS = [
+  { key: 'pending', label: 'Pending' },
+  { key: 'ongoing', label: 'Ongoing' },
+  { key: 'ready_for_pickup', label: 'Ready for Pickup' },
+  { key: 'not_collected', label: 'Not Collected' },
+  { key: 'mine', label: 'My Claimed Requests' },
+  { key: 'handled', label: 'Handled by Me' },
+  { key: 'closed', label: 'Closed' }
+];
+
+/** Client-side copy of the server's Pickup Date rule, so Staff see the problem before saving. */
+function pickupDateHint(value, meta) {
+  if (!value || !meta) return '';
+  if (value < meta.today) return 'That date is in the past.';
+  const [year, month, day] = value.split('-').map(Number);
+  if (!meta.officeHours.days.includes(new Date(year, month - 1, day).getDay())) return 'The office is closed that day. Choose a weekday.';
+  return '';
+}
+
+function PickupDateField({ meta, value, onChange, label = 'Pickup Date' }) {
+  const hint = pickupDateHint(value, meta);
+  return (
+    <label>{label}
+      <input type="date" min={meta?.today} value={value} onChange={(e) => onChange(e.target.value)} aria-invalid={Boolean(hint)} />
+      {hint ? <small className="field-error">{hint}</small> : <small>Office days only ({officeHoursText(meta?.officeHours)}).</small>}
+    </label>
+  );
+}
+
+function FileRequestDetail({ requestId, currentUser, meta, onClose, onChanged, setMessage }) {
+  const [data, setData] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [pickupDate, setPickupDate] = useState('');
+  const [newDate, setNewDate] = useState('');
+  const [dateReason, setDateReason] = useState('');
+  const [discardReason, setDiscardReason] = useState('');
+  const [showDiscard, setShowDiscard] = useState(false);
+  const [assignees, setAssignees] = useState([]);
+  const [assignee, setAssignee] = useState('');
+  const isSuperAdmin = currentUser.role === 'super_admin';
+
+  const load = useCallback(async () => {
+    try { setData(await api(`/staff/file-requests/${requestId}`)); }
+    catch (error) { setMessage(error.message); onClose(); }
+  }, [requestId]);
+  useEffect(() => { load(); }, [load]);
+  useEffect(() => { if (isSuperAdmin) api('/staff/file-requests-assignees').then((result) => setAssignees(result.assignees)).catch(() => {}); }, [isSuperAdmin]);
+
+  async function act(path, body) {
+    setBusy(true);
+    try {
+      setMessage((await post(`/staff/file-requests/${requestId}/${path}`, body)).message);
+      setShowDiscard(false); setDiscardReason(''); setDateReason('');
+      await load();
+      onChanged();
+    } catch (error) { setMessage(error.message); await load(); }
+    finally { setBusy(false); }
+  }
+
+  if (!data) return <section className="card"><p className="muted">Loading request…</p></section>;
+  const { summary, details } = data;
+  const status = summary.status;
+  const canDiscard = status === 'pending' || (status === 'ongoing' && (summary.claimedByMe || isSuperAdmin));
+
+  return (
+    <section className="card">
+      <div className="card-heading">
+        <div>
+          <p className="eyebrow">FILE REQUEST</p>
+          <h2>{summary.referenceNumber} · {summary.requestTypeLabel}</h2>
+          <p className="muted">Requested {formatDate(summary.createdAt)}{summary.claimedByName ? ` · Claimed by ${summary.claimedByMe ? 'you' : summary.claimedByName}` : ''}{summary.archived ? ' · archived' : ''}</p>
+        </div>
+        <div className="button-row">
+          <Pill tone={statusTone(status)}>{FILE_STATUS_LABELS[status]}</Pill>
+          <button type="button" className="secondary" onClick={onClose}>Back to list</button>
+        </div>
+      </div>
+
+      {!details ? (
+        <div className="inset">
+          {status === 'pending' && <p className="muted">Claim this request to see the requester's details and start processing it. Claimed requests are handled by one Staff member only.</p>}
+          {status === 'ongoing' && <p className="muted">{summary.claimedByName} is handling this request. Only they, or a Super Admin, can act on it.</p>}
+          {status === 'pending' && <div className="button-row"><button type="button" disabled={busy} onClick={() => act('claim')}>Claim</button></div>}
+        </div>
+      ) : (
+        <div className="detail-grid">
+          <div>
+            <h3>Requester</h3>
+            <div className="rows">
+              <div><span>Name</span><strong>{details.requester.name || '—'}</strong></div>
+              <div><span>Email</span><strong>{details.requester.email}</strong></div>
+              <div><span>Student / alumni ID</span><strong>{details.requester.studentAlumniId || '—'}</strong></div>
+              <div><span>Program</span><strong>{details.requester.collegeDepartmentProgram || '—'}</strong></div>
+              <div><span>Graduation year</span><strong>{details.requester.graduationYear || '—'}</strong></div>
+            </div>
+            <h3>Request</h3>
+            <div className="rows">
+              <div><span>Copies</span><strong>{details.copies}</strong></div>
+              <div><span>Purpose</span><strong>{details.purpose || '—'}</strong></div>
+              {details.description && <div><span>Document needed</span><strong>{details.description}</strong></div>}
+              {summary.pickupDate && <div><span>Pickup Date</span><strong>{formatDay(summary.pickupDate)}</strong></div>}
+              {details.staffReason && <div><span>Reason</span><strong>{details.staffReason}</strong></div>}
+            </div>
+          </div>
+          <div>
+            <h3>Timeline</h3>
+            <ol className="timeline-list">
+              {details.timeline.map((event, index) => (
+                <li key={index}>
+                  <strong>{FILE_EVENT_LABELS[event.action] || event.action}{event.pickupDate ? ` · ${formatDay(event.pickupDate)}` : ''}</strong>
+                  <small>{formatDate(event.createdAt)} · {event.actor}{event.reason ? ` · ${event.reason}` : ''}</small>
+                </li>
+              ))}
+            </ol>
+          </div>
+        </div>
+      )}
+
+      <div className="actions">
+        {status === 'ongoing' && summary.claimedByMe && (
+          <div className="form inset">
+            <h3>Mark Ready for Pickup</h3>
+            <PickupDateField meta={meta} value={pickupDate} onChange={setPickupDate} />
+            <div className="button-row">
+              <button type="button" disabled={busy || !pickupDate || Boolean(pickupDateHint(pickupDate, meta))} onClick={() => act('ready', { pickupDate })}>Mark Ready for Pickup</button>
+              <button type="button" className="secondary" disabled={busy} onClick={() => act('unclaim')}>Unclaim</button>
+            </div>
+          </div>
+        )}
+        {status === 'ongoing' && !summary.claimedByMe && isSuperAdmin && (
+          <div className="form inset">
+            <h3>Super Admin</h3>
+            <label>Reassign to
+              <select value={assignee} onChange={(e) => setAssignee(e.target.value)}>
+                <option value="">Choose a Staff member</option>
+                {assignees.map((person) => <option key={person.id} value={person.id}>{person.name}{person.role === 'super_admin' ? ' (Super Admin)' : ''}</option>)}
+              </select>
+            </label>
+            <div className="button-row">
+              <button type="button" disabled={busy || !assignee} onClick={() => act('reassign', { staffUserId: assignee })}>Reassign</button>
+              <button type="button" className="secondary" disabled={busy} onClick={() => act('unclaim')}>Unclaim (back to Pending)</button>
+            </div>
+          </div>
+        )}
+        {status === 'ready_for_pickup' && (
+          <div className="form inset">
+            <h3>Pickup</h3>
+            <div className="button-row"><button type="button" disabled={busy} onClick={() => act('release')}>Mark Released (user collected the file)</button></div>
+            <PickupDateField meta={meta} value={newDate} onChange={setNewDate} label="Change Pickup Date" />
+            <label>Note for the timeline (optional)<input value={dateReason} onChange={(e) => setDateReason(e.target.value)} /></label>
+            <div className="button-row"><button type="button" className="secondary" disabled={busy || !newDate || Boolean(pickupDateHint(newDate, meta))} onClick={() => act('pickup-date', { pickupDate: newDate, reason: dateReason })}>Change date</button></div>
+          </div>
+        )}
+        {status === 'not_collected' && (
+          <div className="form inset">
+            <p className="muted">The user did not collect the file within the pickup window. If they come in and the office still has it, mark it Released.</p>
+            <div className="button-row"><button type="button" disabled={busy} onClick={() => act('release')}>Mark Released</button></div>
+          </div>
+        )}
+        {canDiscard && (showDiscard ? (
+          <div className="form inset">
+            <label>Reason for discarding (shown to the user)<textarea value={discardReason} onChange={(e) => setDiscardReason(e.target.value)} /></label>
+            <div className="button-row">
+              <button type="button" className="danger" disabled={busy || !discardReason.trim()} onClick={() => act('discard', { reason: discardReason })}>Discard request</button>
+              <button type="button" className="secondary" onClick={() => setShowDiscard(false)}>Cancel</button>
+            </div>
+          </div>
+        ) : <button type="button" className="link-button" onClick={() => setShowDiscard(true)}>Discard this request…</button>)}
+      </div>
+    </section>
+  );
+}
+
+function FileMaintenanceTool({ setMessage, onRan }) {
+  const [open, setOpen] = useState(false);
+  const [windowDays, setWindowDays] = useState('');
+  const [archiveDays, setArchiveDays] = useState('');
+  async function run() {
+    try {
+      setMessage((await post('/admin/jobs/file-requests', { pickupWindowDays: windowDays, archiveAfterDays: archiveDays })).message);
+      onRan();
+    } catch (error) { setMessage(error.message); }
+  }
+  if (!open) return <button type="button" className="link-button" onClick={() => setOpen(true)}>Run the daily job now…</button>;
+  return (
+    <div className="form inset">
+      <h3>Daily job (Super Admin)</h3>
+      <p className="muted small">Marks requests Not Collected after the pickup window and archives closed requests. It also runs automatically. Leave the fields empty to use the settings; shorter windows are for testing only and are refused in production.</p>
+      <div className="form-row">
+        <label>Pickup window (days)<input type="number" min={0} value={windowDays} onChange={(e) => setWindowDays(e.target.value)} placeholder="Setting (30)" /></label>
+        <label>Archive after (days)<input type="number" min={0} value={archiveDays} onChange={(e) => setArchiveDays(e.target.value)} placeholder="Setting (3)" /></label>
+      </div>
+      <div className="button-row"><button type="button" onClick={run}>Run now</button><button type="button" className="secondary" onClick={() => setOpen(false)}>Close</button></div>
+    </div>
+  );
+}
+
+function FileRequestsPanel({ currentUser, setMessage }) {
+  const [view, setView] = useState('pending');
+  const [includeArchived, setIncludeArchived] = useState(false);
+  const [data, setData] = useState({ requests: [], counts: {} });
+  const [selected, setSelected] = useState(null);
+  const [meta, setMeta] = useState(null);
+  const load = useCallback(async () => {
+    try { setData(await api(`/staff/file-requests?view=${view}${includeArchived ? '&includeArchived=1' : ''}`)); }
+    catch (error) { setMessage(error.message); }
+  }, [view, includeArchived, setMessage]);
+  useEffect(() => { load(); }, [load]);
+  useEffect(() => { api('/file-requests/meta').then(setMeta).catch(() => {}); }, []);
+
+  if (selected) return <FileRequestDetail requestId={selected} currentUser={currentUser} meta={meta} onClose={() => { setSelected(null); load(); }} onChanged={load} setMessage={setMessage} />;
+
+  return (
+    <section className="card">
+      <div className="card-heading">
+        <div><h2>File Requests</h2><p className="muted">Oldest first. Claim a request to see its details; your own requests never appear here.</p></div>
+        <button type="button" className="secondary" onClick={load}>Refresh</button>
+      </div>
+      <div className="tabs">
+        {FILE_VIEWS.map((item) => (
+          <button key={item.key} type="button" className={view === item.key ? 'tab active' : 'tab'} onClick={() => setView(item.key)}>
+            {item.label}{data.counts[item.key] ? ` (${data.counts[item.key]})` : ''}
+          </button>
+        ))}
+      </div>
+      {view !== 'closed' && <label className="check small"><input type="checkbox" checked={includeArchived} onChange={(e) => setIncludeArchived(e.target.checked)} /> Include archived</label>}
+      {data.requests.length === 0 ? <p className="empty">No requests here.</p> : (
+        <ul className="list">
+          {data.requests.map((request) => (
+            <li key={request.id}>
+              <button type="button" className="list-row as-button" onClick={() => setSelected(request.id)}>
+                <span>
+                  <strong>{request.referenceNumber} · {request.requestTypeLabel}</strong>
+                  <small>
+                    Requested {formatDate(request.createdAt)}
+                    {request.claimedByName ? ` · Claimed by ${request.claimedByMe ? 'you' : request.claimedByName}` : ''}
+                    {request.pickupDate && ['ready_for_pickup', 'not_collected'].includes(request.status) ? ` · Pickup ${formatDay(request.pickupDate)}` : ''}
+                    {request.archived ? ' · archived' : ''}
+                  </small>
+                </span>
+                <Pill tone={statusTone(request.status)}>{FILE_STATUS_LABELS[request.status]}</Pill>
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+      {currentUser.role === 'super_admin' && <div className="actions"><FileMaintenanceTool setMessage={setMessage} onRan={load} /></div>}
     </section>
   );
 }
@@ -1114,14 +1533,16 @@ function StaffAccountsPanel({ currentUser, setMessage }) {
 function StaffArea({ user, setMessage }) {
   const canAccountRequests = user.role === 'super_admin' || user.permissions?.accountRequests;
   const canRecordLookup = user.role === 'super_admin' || user.permissions?.recordLookup;
+  const canFileRequests = user.role === 'super_admin' || user.permissions?.fileRequests;
   const tabs = [
     canAccountRequests && { key: 'requests', label: 'Account Requests' },
+    canFileRequests && { key: 'files', label: 'File Requests' },
     canRecordLookup && { key: 'lookup', label: 'Record Lookup' },
     user.role === 'super_admin' && { key: 'staff', label: 'Staff Accounts' },
     { key: 'mine', label: 'My Record' }
   ].filter(Boolean);
   const [tab, setTab] = useState(tabs[0].key);
-  useEffect(() => { if (!tabs.some((item) => item.key === tab)) setTab(tabs[0].key); }, [user.role, canAccountRequests, canRecordLookup]);
+  useEffect(() => { if (!tabs.some((item) => item.key === tab)) setTab(tabs[0].key); }, [user.role, canAccountRequests, canRecordLookup, canFileRequests]);
 
   return (
     <>
@@ -1129,6 +1550,7 @@ function StaffArea({ user, setMessage }) {
         {tabs.map((item) => <button key={item.key} type="button" className={tab === item.key ? 'tab active' : 'tab'} onClick={() => setTab(item.key)}>{item.label}</button>)}
       </div>
       {tab === 'requests' && <AccountRequestsPanel currentUser={user} setMessage={setMessage} />}
+      {tab === 'files' && <FileRequestsPanel currentUser={user} setMessage={setMessage} />}
       {tab === 'lookup' && <RecordLookupPanel currentUser={user} setMessage={setMessage} />}
       {tab === 'staff' && <StaffAccountsPanel currentUser={user} setMessage={setMessage} />}
       {tab === 'mine' && <UserArea user={user} setMessage={setMessage} />}

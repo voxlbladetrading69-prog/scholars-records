@@ -127,3 +127,8 @@ footer { margin-top: 28px; }
 .autosave-saved { color: #176b43; }
 .autosave-error { color: #a12c22; }
 @media (max-width: 760px) { .record-prompt { flex-direction: column; align-items: stretch; } }
+/* ---- File requests ---- */
+.pickup-reminders { display: grid; gap: 12px; margin-bottom: 18px; }
+.pickup-reminders .record-prompt { margin-bottom: 0; }
+.field-error { color: #a12c22 !important; }
+.check.small { font-size: 13px; color: #486581; }
