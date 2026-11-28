@@ -1,0 +1,12 @@
+# Folders
+context/
+Mockup UI/
+
+# Specific files
+*.zip
+Final Draft.md
+Phases.md
+
+# Always ignore these
+.env
+node_modules/
