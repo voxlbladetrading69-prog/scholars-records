@@ -23,10 +23,11 @@ const VERIFICATION_METHODS = ['supporting_document', 'registrar_record_match', '
 const OPEN_REVIEW_STATUSES = ['pending', 'under_review'];
 const RECORD_LOCKED_STATUSES = ['submitted', 'under_review'];
 const DOCUMENT_EDITABLE_STATUSES = ['not_started', 'draft', 'needs_correction', 'rejected'];
-const DOCUMENT_TYPES = { school_id: 'School ID', alumni_id: 'Alumni ID', diploma: 'Diploma', certificate_of_graduation: 'Certificate of graduation', other_proof: 'Other proof of alumni or student status' };
+const DOCUMENT_TYPES = { school_id: 'School ID', alumni_id: 'Alumni ID', diploma: 'Diploma', certificate_of_graduation: 'Certificate of graduation', other_proof: 'Other proof of alumni or student status', marriage_certificate: 'Marriage certificate', court_order: 'Court order', birth_certificate: 'Birth certificate', other_correction_proof: 'Other proof for a correction' };
 const DOCUMENT_MAX_BYTES = 5 * 1024 * 1024;
 const DOCUMENT_CONTENT_TYPES = { 'application/pdf': 'pdf', 'image/jpeg': 'jpg', 'image/png': 'png' };
 const MAX_DOCUMENTS_PER_USER = 5;
+const MAX_UNATTACHED_CORRECTION_DOCUMENTS = 3;
 const SIGNED_URL_SECONDS = 60;
 
 // Supabase Storage (private bucket). The service key stays on the server and is never sent to the browser.
@@ -117,11 +118,19 @@ async function sendEmail({ to, type, link }) {
   return entry;
 }
 
-async function audit(client, { actorUserId = null, action, targetType = null, targetId = null, metadata = {} }) {
-  await client.query(
-    'insert into public.audit_logs (actor_user_id, action, target_type, target_id, metadata) values ($1, $2, $3, $4, $5)',
+/**
+ * Appends an audit entry. audit_logs is append-only and must hold no personal data, so personal values
+ * (emails, corrected values) go in `personal`, stored in audit_personal_details against `subjectUserId`.
+ * Deletion erases that side table for the person, and the audit entry itself stays.
+ */
+async function audit(client, { actorUserId = null, action, targetType = null, targetId = null, metadata = {}, personal = null, subjectUserId = null }) {
+  const inserted = await client.query(
+    'insert into public.audit_logs (actor_user_id, action, target_type, target_id, metadata) values ($1, $2, $3, $4, $5) returning id',
     [actorUserId, action, targetType, targetId, JSON.stringify(metadata)]
   );
+  if (personal && subjectUserId) {
+    await client.query('insert into public.audit_personal_details (audit_log_id, subject_user_id, details) values ($1, $2, $3)', [inserted.rows[0].id, subjectUserId, JSON.stringify(personal)]);
+  }
 }
 
 async function withTransaction(work) {
@@ -315,12 +324,12 @@ function requireStorage(_req, res, next) {
 }
 
 function documentView(row) {
-  return { id: row.id, documentType: row.document_type, documentTypeLabel: DOCUMENT_TYPES[row.document_type] || row.document_type, originalFilename: row.original_filename, contentType: row.content_type, byteSize: row.byte_size, uploadedAt: row.uploaded_at, requestId: row.request_id };
+  return { id: row.id, documentType: row.document_type, documentTypeLabel: DOCUMENT_TYPES[row.document_type] || row.document_type, originalFilename: row.original_filename, contentType: row.content_type, byteSize: row.byte_size, uploadedAt: row.uploaded_at, requestId: row.request_id, purpose: row.purpose || 'verification' };
 }
 
 /* ------------------------------------------------------------------ system */
 
-app.get('/api/health', async (_req, res) => res.json({ application: 'ok', phase: 4, email: { mode: emailMode, simulated: emailMode === 'simulated' }, database: await databaseStatus(), storage: { configured: storageConfigured, bucket: documentsBucket }, nodeEnv, timestamp: new Date().toISOString() }));
+app.get('/api/health', async (_req, res) => res.json({ application: 'ok', phase: 5, email: { mode: emailMode, simulated: emailMode === 'simulated' }, database: await databaseStatus(), storage: { configured: storageConfigured, bucket: documentsBucket }, nodeEnv, timestamp: new Date().toISOString() }));
 
 app.get('/api/phase0/dev-outbox', async (_req, res) => {
   if (emailMode !== 'simulated') return res.status(404).json({ error: 'Dev Outbox is disabled.' });
@@ -352,7 +361,7 @@ app.post('/api/auth/register', requireDb, async (req, res, next) => {
       await client.query('insert into public.user_profiles (user_id, first_name, last_name) values ($1, $2, $3)', [userId, firstName, lastName]);
       await client.query('insert into public.consent_records (user_id, notice_version) values ($1, $2)', [userId, 'phase1-v1']);
       await client.query("insert into public.email_action_tokens (user_id, token_hash, action, expires_at) values ($1, $2, 'verify_email', now() + interval '24 hours')", [userId, hashToken(token)]);
-      await audit(client, { action: 'account_registered', targetType: 'user', targetId: userId, metadata: { email } });
+      await audit(client, { action: 'account_registered', targetType: 'user', targetId: userId, personal: { email }, subjectUserId: userId });
     });
     await sendEmail({ to: email, type: 'email_verification', link: `${clientOrigin}/verify-email?token=${token}` });
     // No session is created here: the account stays unverified until the email link is used.
@@ -484,7 +493,7 @@ app.post('/api/staff/assign', requireDb, requireAuth, requireRole('super_admin')
         on conflict (user_id) do update set ended_at = null, position_title = excluded.position_title, account_requests = excluded.account_requests, document_access = excluded.document_access, record_lookup = excluded.record_lookup, record_edit = excluded.record_edit, file_requests = excluded.file_requests, announcements = excluded.announcements, closure_days = excluded.closure_days, audit_view = excluded.audit_view, assigned_by = excluded.assigned_by, assigned_at = now()`,
         [targetId, positionTitle, permissions.accountRequests, permissions.documentAccess, permissions.recordLookup, permissions.recordEdit, permissions.fileRequests, permissions.announcements, permissions.closureDays, permissions.auditView, req.user.id]);
       await client.query('delete from public.auth_sessions where user_id = $1', [targetId]);
-      await audit(client, { actorUserId: req.user.id, action: 'staff_role_assigned', targetType: 'user', targetId, metadata: { permissions, positionTitle } });
+      await audit(client, { actorUserId: req.user.id, action: 'staff_role_assigned', targetType: 'user', targetId, metadata: { permissions }, personal: positionTitle ? { positionTitle } : null, subjectUserId: targetId });
     });
     res.json({ message: 'Staff role assigned. The account must log in again.' });
   } catch (error) { next(error); }
@@ -652,7 +661,7 @@ app.post('/api/records/me/submit', requireDb, requireAuth, async (req, res, next
       const saved = await client.query(UPSERT_RECORD_SQL, recordParams(req.user.id, record));
       await client.query('update public.user_records set submitted_at = now() where user_id = $1', [req.user.id]);
       if (verificationMethod === 'supporting_document') {
-        const docs = await client.query('select 1 from public.supporting_documents where user_id = $1 and deleted_at is null limit 1', [req.user.id]);
+        const docs = await client.query("select 1 from public.supporting_documents where user_id = $1 and deleted_at is null and purpose = 'verification' limit 1", [req.user.id]);
         if (!docs.rowCount) throw new HttpError(400, 'Upload at least one supporting document, or choose another verification method.');
       }
       const open = await client.query("select id from public.account_requests where user_id=$1 and request_type='verification' and status = any($2) limit 1", [req.user.id, OPEN_REVIEW_STATUSES]);
@@ -670,7 +679,8 @@ app.post('/api/records/me/submit', requireDb, requireAuth, async (req, res, next
         request = (await client.query("insert into public.account_requests (reference_number,user_id,request_type,status,verification_method,user_message) values ($1,$2,'verification','pending',$3,$4) returning *", [reference, req.user.id, verificationMethod, userMessage])).rows[0];
         await client.query("insert into public.account_request_events (request_id,actor_user_id,to_status) values ($1,$2,'pending')", [request.id, req.user.id]);
       }
-      await client.query('update public.supporting_documents set request_id = $2 where user_id = $1 and deleted_at is null and (request_id is null or request_id = $2)', [req.user.id, request.id]);
+      // Every verification document the user still has goes with this request, including ones kept from a rejected one.
+      await client.query("update public.supporting_documents set request_id = $2 where user_id = $1 and deleted_at is null and purpose = 'verification'", [req.user.id, request.id]);
       await client.query("update public.users set record_status='submitted', updated_at=now() where id=$1", [req.user.id]);
       await audit(client, { actorUserId: req.user.id, action: returned.rowCount ? 'verification_request_resubmitted' : 'verification_request_submitted', targetType: 'account_request', targetId: request.id, metadata: { reference: request.reference_number, verificationMethod } });
       return { record: saved.rows[0], request };
@@ -683,7 +693,7 @@ app.post('/api/records/me/submit', requireDb, requireAuth, async (req, res, next
 
 app.get('/api/records/me/documents', requireDb, requireAuth, async (req, res, next) => {
   try {
-    const result = await pool.query('select * from public.supporting_documents where user_id = $1 and deleted_at is null order by uploaded_at desc', [req.user.id]);
+    const result = await pool.query("select * from public.supporting_documents where user_id = $1 and deleted_at is null and purpose = 'verification' order by uploaded_at desc", [req.user.id]);
     res.json({ documents: result.rows.map(documentView), documentTypes: DOCUMENT_TYPES, maxBytes: DOCUMENT_MAX_BYTES, storageConfigured });
   } catch (error) { next(error); }
 });
@@ -694,6 +704,8 @@ app.post('/api/records/me/documents', requireDb, requireStorage, requireAuth,
     const contentType = String(req.headers['content-type'] || '').split(';')[0].trim();
     const extension = DOCUMENT_CONTENT_TYPES[contentType];
     const documentType = String(req.headers['x-document-type'] || '');
+    // A correction document supports a correction request on an approved record (Final Draft, Section 9.2).
+    const purpose = req.headers['x-document-purpose'] === 'correction' ? 'correction' : 'verification';
     let originalFilename = 'document';
     try { originalFilename = decodeURIComponent(String(req.headers['x-filename'] || 'document')).replace(/[\\/\r\n]/g, '_').slice(0, 200) || 'document'; } catch { /* keep default */ }
     if (!extension) return res.status(400).json({ error: 'Only PDF, JPEG, and PNG files are accepted.' });
@@ -703,15 +715,21 @@ app.post('/api/records/me/documents', requireDb, requireStorage, requireAuth,
     const objectPath = `${req.user.id}/${randomUUID()}.${extension}`;
     try {
       const status = (await pool.query('select record_status from public.users where id = $1', [req.user.id])).rows[0].record_status;
-      if (!DOCUMENT_EDITABLE_STATUSES.includes(status)) return res.status(409).json({ error: 'Documents can only be added before submitting, or when Staff return your record for correction.' });
-      const count = (await pool.query('select count(*)::int as n from public.supporting_documents where user_id = $1 and deleted_at is null', [req.user.id])).rows[0].n;
-      if (count >= MAX_DOCUMENTS_PER_USER) return res.status(409).json({ error: `You can keep up to ${MAX_DOCUMENTS_PER_USER} documents. Remove one first.` });
+      if (purpose === 'correction') {
+        if (status !== 'approved') return res.status(409).json({ error: 'Correction documents can only be added once your record is approved.' });
+        const unattached = (await pool.query("select count(*)::int as n from public.supporting_documents where user_id = $1 and deleted_at is null and purpose = 'correction' and request_id is null", [req.user.id])).rows[0].n;
+        if (unattached >= MAX_UNATTACHED_CORRECTION_DOCUMENTS) return res.status(409).json({ error: 'Submit or remove your earlier correction uploads first.' });
+      } else {
+        if (!DOCUMENT_EDITABLE_STATUSES.includes(status)) return res.status(409).json({ error: 'Documents can only be added before submitting, or when Staff return your record for correction.' });
+        const count = (await pool.query("select count(*)::int as n from public.supporting_documents where user_id = $1 and deleted_at is null and purpose = 'verification'", [req.user.id])).rows[0].n;
+        if (count >= MAX_DOCUMENTS_PER_USER) return res.status(409).json({ error: `You can keep up to ${MAX_DOCUMENTS_PER_USER} documents. Remove one first.` });
+      }
       // Upload first; the database row is written only once the file is safely stored.
       await uploadToStorage(objectPath, req.body, contentType);
       try {
         const saved = await withTransaction(async (client) => {
-          const row = (await client.query('insert into public.supporting_documents (user_id, document_type, storage_path, original_filename, content_type, byte_size) values ($1,$2,$3,$4,$5,$6) returning *', [req.user.id, documentType, objectPath, originalFilename, contentType, req.body.length])).rows[0];
-          await audit(client, { actorUserId: req.user.id, action: 'document_uploaded', targetType: 'supporting_document', targetId: row.id, metadata: { documentType, byteSize: req.body.length } });
+          const row = (await client.query('insert into public.supporting_documents (user_id, document_type, storage_path, original_filename, content_type, byte_size, purpose) values ($1,$2,$3,$4,$5,$6,$7) returning *', [req.user.id, documentType, objectPath, originalFilename, contentType, req.body.length, purpose])).rows[0];
+          await audit(client, { actorUserId: req.user.id, action: 'document_uploaded', targetType: 'supporting_document', targetId: row.id, metadata: { documentType, byteSize: req.body.length, purpose, subjectUserId: req.user.id } });
           return row;
         });
         res.status(201).json({ message: 'Document uploaded.', document: documentView(saved) });
@@ -726,9 +744,11 @@ app.delete('/api/records/me/documents/:id', requireDb, requireStorage, requireAu
   try {
     const row = await withTransaction(async (client) => {
       const status = (await client.query('select record_status from public.users where id = $1', [req.user.id])).rows[0].record_status;
-      if (!DOCUMENT_EDITABLE_STATUSES.includes(status)) throw new HttpError(409, 'Documents cannot be removed while your record is under review or approved.');
+      const doc = (await client.query('select purpose, request_id from public.supporting_documents where id = $1 and user_id = $2 and deleted_at is null for update', [req.params.id, req.user.id])).rows[0];
+      if (!doc) throw new HttpError(404, 'Document not found.');
+      // An unsent correction upload can always be removed; one attached to a request stays with it.
+      if (doc.purpose === 'correction' ? doc.request_id : !DOCUMENT_EDITABLE_STATUSES.includes(status)) throw new HttpError(409, doc.purpose === 'correction' ? 'This document belongs to a correction request.' : 'Documents cannot be removed while your record is under review or approved.');
       const found = await client.query('update public.supporting_documents set deleted_at = now() where id = $1 and user_id = $2 and deleted_at is null returning *', [req.params.id, req.user.id]);
-      if (!found.rowCount) throw new HttpError(404, 'Document not found.');
       await audit(client, { actorUserId: req.user.id, action: 'document_removed', targetType: 'supporting_document', targetId: req.params.id });
       return found.rows[0];
     });
@@ -745,13 +765,22 @@ function userRequestView(row, events) {
     id: row.id, referenceNumber: row.reference_number, requestType: row.request_type, status: row.status,
     verificationMethod: row.verification_method, userMessage: row.user_message, staffReason: row.staff_reason,
     createdAt: row.created_at, updatedAt: row.updated_at, decidedAt: row.decided_at,
+    correction: row.correction_field ? { field: row.correction_field, fieldLabel: CORRECTION_FIELDS[row.correction_field]?.label || row.correction_field, oldValue: row.correction_old_value, requestedValue: row.correction_requested_value, reason: row.correction_reason, hasDocument: Boolean(row.correction_document_id) } : null,
+    dataExport: row.export_id ? { expiresAt: row.export_expires_at, available: new Date(row.export_expires_at) > new Date() } : null,
     timeline: events.map((event) => ({ fromStatus: event.from_status, toStatus: event.to_status, reason: event.reason, createdAt: event.created_at }))
   };
 }
 
+const ACCOUNT_REQUEST_SELECT = `
+  select ar.*, cd.field as correction_field, cd.old_value as correction_old_value, cd.requested_value as correction_requested_value,
+         cd.reason as correction_reason, cd.document_id as correction_document_id, de.id as export_id, de.expires_at as export_expires_at
+  from public.account_requests ar
+  left join public.correction_details cd on cd.request_id = ar.id
+  left join public.data_exports de on de.request_id = ar.id`;
+
 app.get('/api/requests/me', requireDb, requireAuth, async (req, res, next) => {
   try {
-    const requests = await pool.query('select * from public.account_requests where user_id = $1 order by created_at desc', [req.user.id]);
+    const requests = await pool.query(`${ACCOUNT_REQUEST_SELECT} where ar.user_id = $1 order by ar.created_at desc`, [req.user.id]);
     const events = await pool.query('select e.* from public.account_request_events e join public.account_requests r on r.id = e.request_id where r.user_id = $1 order by e.created_at asc, e.id asc', [req.user.id]);
     res.json({ requests: requests.rows.map((row) => userRequestView(row, events.rows.filter((event) => event.request_id === row.id))) });
   } catch (error) { next(error); }
@@ -759,47 +788,88 @@ app.get('/api/requests/me', requireDb, requireAuth, async (req, res, next) => {
 
 /* ------------------------------------------------------------------ staff: account requests */
 
+const ACCOUNT_REQUEST_TYPES = ['verification', 'correction', 'deletion', 'data_copy'];
+const FINAL_REQUEST_STATUSES = ['approved', 'rejected', 'applied', 'declined', 'completed', 'cancelled'];
 const STAFF_VIEWS = {
   open: { statuses: ['pending', 'under_review'], order: 'ar.created_at asc' },
   waiting: { statuses: ['needs_correction'], order: 'ar.updated_at desc' },
-  decided: { statuses: ['approved', 'rejected'], order: 'ar.decided_at desc nulls last' }
+  decided: { statuses: FINAL_REQUEST_STATUSES, order: 'ar.decided_at desc nulls last' }
 };
 
-async function loadStaffRequest(client, requestId, staffUserId, { lock = false } = {}) {
-  const found = await client.query(`select * from public.account_requests where id=$1 and request_type='verification'${lock ? ' for update' : ''}`, [requestId]);
-  if (!found.rowCount) throw new HttpError(404, 'Verification request not found.');
+/** Loads an account request for a Staff decision. Staff can never handle their own (Final Draft, Section 4.1). */
+async function loadAccountRequest(client, requestId, staffUserId, { lock = false, type = null } = {}) {
+  const found = await client.query(`select * from public.account_requests where id=$1${lock ? ' for update' : ''}`, [requestId]);
+  if (!found.rowCount || (type && found.rows[0].request_type !== type)) throw new HttpError(404, 'Request not found.');
   if (found.rows[0].user_id === staffUserId) throw new HttpError(403, 'You cannot handle your own request.');
   return found.rows[0];
 }
 
+const loadStaffRequest = (client, requestId, staffUserId, options = {}) => loadAccountRequest(client, requestId, staffUserId, { ...options, type: 'verification' });
+
+/** First decision saved wins (Final Draft, Section 9). */
+function requireOpen(request) {
+  if (!OPEN_REVIEW_STATUSES.includes(request.status)) throw new HttpError(409, 'This request was already handled by another Staff member.');
+}
+
+async function requestEvent(client, requestId, actorUserId, from, to, reason = null) {
+  await client.query('insert into public.account_request_events (request_id, actor_user_id, from_status, to_status, reason) values ($1,$2,$3,$4,$5)', [requestId, actorUserId, from, to, reason]);
+}
+
+async function decideRequest(client, request, staffUserId, status, reason = null) {
+  await client.query('update public.account_requests set status=$2, staff_reason=$3, handled_by=$4, decided_at=now(), updated_at=now() where id=$1', [request.id, status, reason, staffUserId]);
+  await requestEvent(client, request.id, staffUserId, request.status, status, reason);
+}
+
 app.get('/api/staff/account-requests', requireDb, requireAuth, requirePermission('account_requests'), async (req, res, next) => {
   const view = STAFF_VIEWS[req.query.view] ? req.query.view : 'open';
+  const type = ACCOUNT_REQUEST_TYPES.includes(req.query.type) ? req.query.type : null;
   try {
+    const params = [STAFF_VIEWS[view].statuses, req.user.id];
+    if (type) params.push(type);
     const result = await pool.query(`
       select ar.id, ar.reference_number, ar.request_type, ar.status, ar.verification_method, ar.created_at, ar.updated_at, ar.decided_at,
-             p.first_name, p.last_name, u.email, u.record_status, u.resubmission_blocked
+             cd.field as correction_field, p.first_name, p.last_name, u.email, u.record_status, u.resubmission_blocked, u.account_status
       from public.account_requests ar
       join public.users u on u.id = ar.user_id
       left join public.user_profiles p on p.user_id = u.id
-      where ar.request_type = 'verification' and ar.status = any($1) and ar.user_id <> $2
+      left join public.correction_details cd on cd.request_id = ar.id
+      where ar.status = any($1) and ar.user_id <> $2${type ? ' and ar.request_type = $3' : ''}
       order by ${STAFF_VIEWS[view].order}
-      limit 100`, [STAFF_VIEWS[view].statuses, req.user.id]);
-    res.json({ view, requests: result.rows });
+      limit 100`, params);
+    const counts = await pool.query("select request_type, count(*)::int as n from public.account_requests where status = any($1) and user_id <> $2 group by request_type", [STAFF_VIEWS.open.statuses, req.user.id]);
+    res.json({ view, type, requests: result.rows.map((row) => ({ ...row, correction_field_label: row.correction_field ? CORRECTION_FIELDS[row.correction_field]?.label : null })), openCounts: Object.fromEntries(counts.rows.map((row) => [row.request_type, row.n])) });
   } catch (error) { next(error); }
 });
+
+/** What blocks a deletion right now (Final Draft, Section 9.3). */
+async function deletionBlockers(client, userId) {
+  const user = (await client.query('select role from public.users where id = $1', [userId])).rows[0];
+  const open = (await client.query('select count(*)::int as n from public.file_requests where user_id = $1 and status = any($2)', [userId, FILE_OPEN_STATUSES])).rows[0].n;
+  const blockers = [];
+  if (user?.role !== 'user') blockers.push('The account still has the Staff or Super Admin role. A Super Admin must remove it first.');
+  if (open) blockers.push(`The account has ${open} open file request${open === 1 ? '' : 's'} (Pending, Processing, or Ready for Pickup). Cancel ${open === 1 ? 'it' : 'them'} or wait for ${open === 1 ? 'it' : 'them'} to finish.`);
+  return blockers;
+}
 
 app.get('/api/staff/account-requests/:id', requireDb, requireAuth, requirePermission('account_requests'), async (req, res, next) => {
   try {
     const detail = await withTransaction(async (client) => {
-      const request = await loadStaffRequest(client, req.params.id, req.user.id);
-      const user = (await client.query('select u.id, u.email, u.record_status, u.resubmission_blocked, u.resubmission_block_reason, p.first_name, p.last_name from public.users u left join public.user_profiles p on p.user_id = u.id where u.id = $1', [request.user_id])).rows[0];
+      const request = (await loadAccountRequest(client, req.params.id, req.user.id));
+      const full = (await client.query(`${ACCOUNT_REQUEST_SELECT} where ar.id = $1`, [request.id])).rows[0];
+      const user = (await client.query('select u.id, u.email, u.role, u.account_status, u.record_status, u.resubmission_blocked, u.resubmission_block_reason, p.first_name, p.last_name from public.users u left join public.user_profiles p on p.user_id = u.id where u.id = $1', [request.user_id])).rows[0];
       const record = (await client.query('select * from public.user_records where user_id = $1', [request.user_id])).rows[0];
-      const events = await client.query(`select e.from_status, e.to_status, e.reason, e.created_at, coalesce(nullif(trim(coalesce(p.first_name,'') || ' ' || coalesce(p.last_name,'')), ''), u.email) as actor
+      const events = await client.query(`select e.from_status, e.to_status, e.reason, e.created_at, ${STAFF_NAME_SQL('')} as actor
         from public.account_request_events e left join public.users u on u.id = e.actor_user_id left join public.user_profiles p on p.user_id = u.id
         where e.request_id = $1 order by e.created_at asc, e.id asc`, [request.id]);
-      const documents = await client.query('select id, document_type, original_filename, content_type, byte_size, uploaded_at from public.supporting_documents where user_id = $1 and deleted_at is null order by uploaded_at desc', [request.user_id]);
-      await audit(client, { actorUserId: req.user.id, action: 'record_viewed', targetType: 'account_request', targetId: request.id, metadata: { subjectUserId: request.user_id } });
-      return { request, user, record: recordView(record), events: events.rows, documents: documents.rows.map(documentView) };
+      let documents;
+      if (request.request_type === 'correction') {
+        documents = await client.query('select id, document_type, original_filename, content_type, byte_size, uploaded_at, purpose from public.supporting_documents where id = $1 and deleted_at is null', [full.correction_document_id]);
+      } else if (request.request_type === 'verification') {
+        documents = await client.query("select id, document_type, original_filename, content_type, byte_size, uploaded_at, purpose from public.supporting_documents where user_id = $1 and deleted_at is null and purpose = 'verification' order by uploaded_at desc", [request.user_id]);
+      }
+      const blockers = request.request_type === 'deletion' && OPEN_REVIEW_STATUSES.includes(request.status) ? await deletionBlockers(client, request.user_id) : [];
+      await audit(client, { actorUserId: req.user.id, action: 'record_viewed', targetType: 'account_request', targetId: request.id, metadata: { subjectUserId: request.user_id, requestType: request.request_type } });
+      return { request, user, record: recordView(record), events: events.rows, documents: (documents?.rows || []).map(documentView), correction: userRequestView(full, []).correction, blockers };
     });
     res.json(detail);
   } catch (error) { next(error); }
@@ -940,7 +1010,7 @@ app.get('/api/staff/records/:userId', requireDb, requireAuth, requirePermission(
       const found = await client.query("select r.*, u.email, u.record_status, u.account_status from public.user_records r join public.users u on u.id = r.user_id where r.user_id = $1 and u.account_status <> 'deactivated'", [req.params.userId]);
       if (!found.rowCount) throw new HttpError(404, 'Record not found.');
       const row = found.rows[0];
-      const documents = await client.query('select id, document_type, original_filename, content_type, byte_size, uploaded_at, request_id from public.supporting_documents where user_id = $1 and deleted_at is null order by uploaded_at desc', [row.user_id]);
+      const documents = await client.query('select id, document_type, original_filename, content_type, byte_size, uploaded_at, request_id, purpose from public.supporting_documents where user_id = $1 and deleted_at is null order by uploaded_at desc', [row.user_id]);
       await audit(client, { actorUserId: req.user.id, action: 'record_viewed', targetType: 'user', targetId: row.user_id, metadata: { source: 'record_lookup' } });
       return { user: { id: row.user_id, email: row.email, recordStatus: row.record_status, accountStatus: row.account_status }, record: recordView(row), documents: documents.rows.map(documentView) };
     });
@@ -984,6 +1054,8 @@ const DEFAULT_SETTINGS = {
   office_hours: { days: [1, 2, 3, 4, 5], open: '08:00', close: '17:00' },
   pickup_window_days: 30,
   archive_after_days: 3,
+  document_retention_days: 90,
+  data_copy_days: 7,
   time_zone: 'Asia/Manila'
 };
 
@@ -1355,7 +1427,10 @@ function scheduleFileRequestMaintenance() {
   if (!pool) return;
   const run = () => runFileRequestMaintenance()
     .then((result) => { if (result.notCollected || result.archived) console.log(`[daily-job] ${result.notCollected} not collected, ${result.archived} archived`); })
-    .catch((error) => console.error('[daily-job] failed:', error.message));
+    .catch((error) => console.error('[daily-job] failed:', error.message))
+    .then(() => runRetentionMaintenance())
+    .then((result) => { if (result?.documentsDeleted || result?.dataCopiesExpired) console.log(`[daily-job] ${result.documentsDeleted} documents deleted, ${result.dataCopiesExpired} data copies expired`); })
+    .catch((error) => console.error('[daily-job] retention failed:', error.message));
   // Once shortly after startup, then every hour. The job is idempotent, so running it more than daily is safe
   // and keeps it on time even when the prototype server is not running around the clock.
   setTimeout(run, 10_000);
@@ -1372,7 +1447,8 @@ function announcementView(row, { forStaff = false } = {}) {
 }
 
 const ANNOUNCEMENT_SELECT = `
-  select a.*, ${STAFF_NAME_SQL('c')} as author_name, ${STAFF_NAME_SQL('e')} as editor_name
+  select a.*, case when cu.account_status = 'deactivated' then null else ${STAFF_NAME_SQL('c')} end as author_name,
+         case when eu.account_status = 'deactivated' then 'Former staff' else ${STAFF_NAME_SQL('e')} end as editor_name
   from public.announcements a
   left join public.users cu on cu.id = a.created_by left join public.user_profiles cp on cp.user_id = a.created_by
   left join public.users eu on eu.id = a.updated_by left join public.user_profiles ep on ep.user_id = a.updated_by`;
@@ -1495,7 +1571,8 @@ function nextOfficeDay(dateString, settings, closed) {
 }
 
 const CLOSURE_SELECT = `
-  select c.*, ${STAFF_NAME_SQL('a')} as author_name, ${STAFF_NAME_SQL('e')} as editor_name,
+  select c.*, case when au.account_status = 'deactivated' then null else ${STAFF_NAME_SQL('a')} end as author_name,
+         case when eu.account_status = 'deactivated' then 'Former staff' else ${STAFF_NAME_SQL('e')} end as editor_name,
          (select count(*)::int from public.file_requests fr where fr.status = 'ready_for_pickup' and c.full_day and fr.pickup_date between c.start_date and c.end_date) as affected_pickups
   from public.office_closure_days c
   left join public.users au on au.id = c.created_by left join public.user_profiles ap on ap.user_id = c.created_by
@@ -1630,6 +1707,540 @@ app.post('/api/staff/closure-days/:id/cancel', ...staffClosures, async (req, res
       await audit(client, { actorUserId: req.user.id, action: 'closure_day_cancelled', targetType: 'closure_day', targetId: row.id, metadata: { title: updated.title, reason } });
     });
     res.json({ message: 'Closure removed.' });
+  } catch (error) { next(error); }
+});
+
+/* ------------------------------------------------------------------ Phase 5: data rights and account maintenance */
+
+// Staff-controlled fields a user can ask to correct (Final Draft, Section 9.2). Name and date-of-birth changes need a document.
+const CORRECTION_FIELDS = {
+  firstName: { label: 'First name', column: 'first_name', document: true },
+  middleName: { label: 'Middle name', column: 'middle_name', document: true },
+  lastName: { label: 'Last name', column: 'last_name', document: true },
+  nameSuffix: { label: 'Suffix', column: 'name_suffix', document: true },
+  formerOrMaidenName: { label: 'Former or maiden name', column: 'former_or_maiden_name', document: true },
+  dateOfBirth: { label: 'Date of birth', column: 'date_of_birth', document: true },
+  studentAlumniId: { label: 'Student / alumni ID', column: 'student_alumni_id', document: false },
+  academicStatus: { label: 'Status (graduating student or alumnus)', column: 'academic_status', document: false },
+  collegeDepartmentProgram: { label: 'College / department and program', column: 'college_department_program', document: false },
+  yearAdmitted: { label: 'Year admitted', column: 'year_admitted', document: false },
+  graduationYear: { label: 'Graduation year', column: 'graduation_year', document: false }
+};
+
+async function nextAccountReference(client) {
+  const sequence = (await client.query("select nextval('public.account_request_reference_seq') as value")).rows[0].value;
+  return `AR-${new Date().getUTCFullYear()}-${String(sequence).padStart(6, '0')}`;
+}
+
+async function createAccountRequest(client, userId, type, userMessage = null) {
+  const reference = await nextAccountReference(client);
+  const request = (await client.query('insert into public.account_requests (reference_number, user_id, request_type, status, user_message) values ($1,$2,$3,$4,$5) returning *', [reference, userId, type, 'pending', userMessage])).rows[0];
+  await requestEvent(client, request.id, userId, null, 'pending');
+  return request;
+}
+
+async function hasOpenRequest(client, userId, type) {
+  return (await client.query('select 1 from public.account_requests where user_id = $1 and request_type = $2 and status = any($3) limit 1', [userId, type, OPEN_REVIEW_STATUSES])).rowCount > 0;
+}
+
+/* ---- account settings: overview, password, email change (Final Draft, Sections 5.9 and 12 B) */
+
+app.get('/api/account', requireDb, requireAuth, async (req, res, next) => {
+  try {
+    const row = (await pool.query('select email, pending_email, created_at from public.users where id = $1', [req.user.id])).rows[0];
+    res.json({
+      email: row.email, pendingEmail: row.pending_email, createdAt: row.created_at,
+      deletionBlockers: await deletionBlockers(pool, req.user.id),
+      openDeletion: await hasOpenRequest(pool, req.user.id, 'deletion'),
+      openDataCopy: await hasOpenRequest(pool, req.user.id, 'data_copy')
+    });
+  } catch (error) { next(error); }
+});
+
+app.post('/api/account/password', requireDb, requireAuth, async (req, res, next) => {
+  const newPassword = String(req.body?.newPassword || '');
+  if (newPassword.length < 12) return res.status(400).json({ error: 'The new password must be at least 12 characters.' });
+  try {
+    await withTransaction(async (client) => {
+      await confirmOwnPassword(client, req.user.id, req.body?.currentPassword);
+      await client.query('update public.users set password_hash = $2, updated_at = now() where id = $1', [req.user.id, hashPassword(newPassword)]);
+      // Other devices are logged out; this session stays (Final Draft, Section 5.8).
+      await client.query('delete from public.auth_sessions where user_id = $1 and token_hash <> $2', [req.user.id, hashToken(parseCookies(req).sr_session)]);
+      await audit(client, { actorUserId: req.user.id, action: 'password_changed', targetType: 'user', targetId: req.user.id });
+    });
+    res.json({ message: 'Password changed. Other devices were logged out.' });
+  } catch (error) { next(error); }
+});
+
+app.post('/api/account/email', requireDb, requireAuth, async (req, res, next) => {
+  const newEmail = normalizeEmail(req.body?.newEmail);
+  if (!newEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(newEmail) || newEmail.length > 254) return res.status(400).json({ error: 'Enter a valid email address.' });
+  try {
+    const token = makeToken();
+    await withTransaction(async (client) => {
+      await confirmOwnPassword(client, req.user.id, req.body?.currentPassword);
+      const current = (await client.query('select email from public.users where id = $1 for update', [req.user.id])).rows[0];
+      if (newEmail === current.email) throw new HttpError(400, 'That is already your email address.');
+      if ((await client.query('select 1 from public.users where email = $1', [newEmail])).rowCount) throw new HttpError(409, 'That email address is already used by another account.');
+      // The old address stays the login until the new one is verified; an earlier unused link stops working.
+      await client.query('update public.users set pending_email = $2, updated_at = now() where id = $1', [req.user.id, newEmail]);
+      await client.query("update public.email_action_tokens set consumed_at = now() where user_id = $1 and action = 'email_change' and consumed_at is null", [req.user.id]);
+      await client.query("insert into public.email_action_tokens (user_id, token_hash, action, expires_at) values ($1, $2, 'email_change', now() + interval '24 hours')", [req.user.id, hashToken(token)]);
+      await audit(client, { actorUserId: req.user.id, action: 'email_change_requested', targetType: 'user', targetId: req.user.id, personal: { oldEmail: current.email, newEmail }, subjectUserId: req.user.id });
+    });
+    await sendEmail({ to: newEmail, type: 'email_change_verification', link: `${clientOrigin}/confirm-email?token=${token}` });
+    res.json({ message: `Verification link sent to ${newEmail}. Your current email stays in use until you open it.`, pendingEmail: newEmail });
+  } catch (error) { next(error); }
+});
+
+app.delete('/api/account/email/pending', requireDb, requireAuth, async (req, res, next) => {
+  try {
+    await withTransaction(async (client) => {
+      const found = await client.query('update public.users set pending_email = null, updated_at = now() where id = $1 and pending_email is not null returning id', [req.user.id]);
+      if (!found.rowCount) throw new HttpError(404, 'There is no pending email change.');
+      await client.query("update public.email_action_tokens set consumed_at = now() where user_id = $1 and action = 'email_change' and consumed_at is null", [req.user.id]);
+      await audit(client, { actorUserId: req.user.id, action: 'email_change_cancelled', targetType: 'user', targetId: req.user.id });
+    });
+    res.json({ message: 'Pending email change cancelled.' });
+  } catch (error) { next(error); }
+});
+
+app.post('/api/auth/confirm-email-change', requireDb, async (req, res, next) => {
+  const tokenHash = hashToken(req.body?.token);
+  try {
+    const { oldEmail, newEmail } = await withTransaction(async (client) => {
+      const found = await client.query("select id, user_id from public.email_action_tokens where token_hash = $1 and action = 'email_change' and consumed_at is null and expires_at > now() for update", [tokenHash]);
+      if (!found.rowCount) throw new HttpError(400, 'This email change link is invalid or expired.');
+      const { id: tokenId, user_id: userId } = found.rows[0];
+      const user = (await client.query('select email, pending_email, account_status from public.users where id = $1 for update', [userId])).rows[0];
+      if (user.account_status !== 'active') throw new HttpError(403, 'This account is not active.');
+      if (!user.pending_email) throw new HttpError(400, 'This email change was cancelled.');
+      if ((await client.query('select 1 from public.users where email = $1 and id <> $2', [user.pending_email, userId])).rowCount) throw new HttpError(409, 'That email address is now used by another account.');
+      await client.query('update public.users set email = pending_email, pending_email = null, updated_at = now() where id = $1', [userId]);
+      await client.query('update public.email_action_tokens set consumed_at = now() where id = $1', [tokenId]);
+      await audit(client, { actorUserId: userId, action: 'email_changed', targetType: 'user', targetId: userId, personal: { oldEmail: user.email, newEmail: user.pending_email }, subjectUserId: userId });
+      return { oldEmail: user.email, newEmail: user.pending_email };
+    });
+    // The owner of the old address is told the change happened (Final Draft, Section 5.9).
+    await sendEmail({ to: oldEmail, type: 'email_changed_notice', link: `${clientOrigin}/` });
+    res.json({ message: `Your email is now ${newEmail}. Use it the next time you log in.` });
+  } catch (error) { next(error); }
+});
+
+/* ---- correction requests (Final Draft, Section 9.2) */
+
+app.post('/api/corrections', requireDb, requireAuth, async (req, res, next) => {
+  const field = String(req.body?.field || '');
+  const spec = CORRECTION_FIELDS[field];
+  const reason = cleanText(req.body?.reason, 1000);
+  const documentId = req.body?.documentId || null;
+  if (!spec) return res.status(400).json({ error: 'Choose the field to correct.' });
+  if (!reason) return res.status(400).json({ error: 'Give a reason for the correction.' });
+  try {
+    const request = await withTransaction(async (client) => {
+      const status = (await client.query('select record_status from public.users where id = $1 for update', [req.user.id])).rows[0].record_status;
+      if (status !== 'approved') throw new HttpError(409, 'Correction requests are for approved records. Before approval, edit your record directly.');
+      const current = recordView((await client.query('select * from public.user_records where user_id = $1', [req.user.id])).rows[0]);
+      const merged = recordPayload({ ...current, [field]: req.body?.requestedValue });
+      const formatError = recordFormatError(merged);
+      if (formatError) throw new HttpError(400, formatError);
+      const requested = merged[field];
+      if ((requested === null || requested === '') && REQUIRED_RECORD_FIELDS.includes(field)) throw new HttpError(400, 'This field cannot be left empty.');
+      if (String(requested ?? '') === String(current[field] ?? '')) throw new HttpError(400, 'The new value is the same as the current one.');
+      const pending = await client.query('select 1 from public.account_requests ar join public.correction_details cd on cd.request_id = ar.id where ar.user_id = $1 and cd.field = $2 and ar.status = any($3)', [req.user.id, field, OPEN_REVIEW_STATUSES]);
+      if (pending.rowCount) throw new HttpError(409, `You already have a pending correction for ${spec.label.toLowerCase()}.`);
+      if (spec.document && !documentId) throw new HttpError(400, 'A supporting document is required for a name or date-of-birth change.');
+      if (documentId) {
+        const doc = await client.query("select 1 from public.supporting_documents where id = $1 and user_id = $2 and purpose = 'correction' and request_id is null and deleted_at is null for update", [documentId, req.user.id]);
+        if (!doc.rowCount) throw new HttpError(400, 'The supporting document was not found. Upload it again.');
+      }
+      const created = await createAccountRequest(client, req.user.id, 'correction');
+      await client.query('insert into public.correction_details (request_id, field, old_value, requested_value, reason, document_id) values ($1,$2,$3,$4,$5,$6)', [created.id, field, current[field] === null ? null : String(current[field]), requested === null ? null : String(requested), reason, documentId]);
+      if (documentId) await client.query('update public.supporting_documents set request_id = $2 where id = $1', [documentId, created.id]);
+      await audit(client, { actorUserId: req.user.id, action: 'correction_requested', targetType: 'account_request', targetId: created.id, metadata: { reference: created.reference_number, field, withDocument: Boolean(documentId) } });
+      return created;
+    });
+    res.status(201).json({ message: `Correction request ${request.reference_number} sent to Staff.`, referenceNumber: request.reference_number });
+  } catch (error) { next(error); }
+});
+
+app.post('/api/staff/account-requests/:id/correction', requireDb, requireAuth, requirePermission('account_requests'), async (req, res, next) => {
+  const decision = String(req.body?.decision || '');
+  const reason = cleanText(req.body?.reason, 1000);
+  if (!['applied', 'declined'].includes(decision)) return res.status(400).json({ error: 'Decision must be applied or declined.' });
+  if (decision === 'declined' && !reason) return res.status(400).json({ error: 'A reason is required to decline a correction.' });
+  try {
+    await withTransaction(async (client) => {
+      const request = await loadAccountRequest(client, req.params.id, req.user.id, { lock: true, type: 'correction' });
+      requireOpen(request);
+      const details = (await client.query('select * from public.correction_details where request_id = $1 for update', [request.id])).rows[0];
+      if (decision === 'applied') {
+        const status = (await client.query('select record_status from public.users where id = $1 for update', [request.user_id])).rows[0].record_status;
+        if (status !== 'approved') throw new HttpError(409, 'The record is no longer approved, so the correction cannot be applied now.');
+        const current = recordView((await client.query('select * from public.user_records where user_id = $1 for update', [request.user_id])).rows[0]);
+        const merged = recordPayload({ ...current, [details.field]: details.requested_value });
+        const formatError = recordFormatError(merged);
+        if (formatError) throw new HttpError(409, formatError);
+        const { column } = CORRECTION_FIELDS[details.field];
+        await client.query(`update public.user_records set ${column} = $2, updated_at = now() where user_id = $1`, [request.user_id, merged[details.field]]);
+        const oldValue = current[details.field] === null ? null : String(current[details.field]);
+        await client.query('update public.correction_details set old_value = $2 where request_id = $1', [request.id, oldValue]);
+        await decideRequest(client, request, req.user.id, 'applied', reason);
+        // Old value, new value, Staff member, and reason are logged (Final Draft, Section 9.2); the values sit in the erasable side table.
+        await audit(client, { actorUserId: req.user.id, action: 'correction_applied', targetType: 'account_request', targetId: request.id, metadata: { reference: request.reference_number, field: details.field, subjectUserId: request.user_id }, personal: { field: details.field, oldValue, newValue: details.requested_value, userReason: details.reason }, subjectUserId: request.user_id });
+      } else {
+        await decideRequest(client, request, req.user.id, 'declined', reason);
+        await audit(client, { actorUserId: req.user.id, action: 'correction_declined', targetType: 'account_request', targetId: request.id, metadata: { reference: request.reference_number, field: details.field, reason, subjectUserId: request.user_id } });
+      }
+    });
+    res.json({ message: decision === 'applied' ? 'Correction applied to the record.' : 'Correction declined. The user can see your reason.' });
+  } catch (error) { next(error); }
+});
+
+/* ---- copy of my data (Final Draft, Section 9.4) */
+
+async function buildDataExport(client, userId) {
+  const account = (await client.query('select u.email, u.pending_email, u.role, u.account_status, u.record_status, u.email_verified_at, u.created_at, p.first_name, p.last_name from public.users u left join public.user_profiles p on p.user_id = u.id where u.id = $1', [userId])).rows[0];
+  const record = recordView((await client.query('select * from public.user_records where user_id = $1', [userId])).rows[0]);
+  const consents = await client.query('select notice_version, consented_at from public.consent_records where user_id = $1 order by consented_at', [userId]);
+  const requests = await client.query(`${ACCOUNT_REQUEST_SELECT} where ar.user_id = $1 order by ar.created_at`, [userId]);
+  const requestEvents = await client.query('select e.* from public.account_request_events e join public.account_requests r on r.id = e.request_id where r.user_id = $1 order by e.created_at, e.id', [userId]);
+  const files = await client.query('select * from public.file_requests where user_id = $1 order by created_at', [userId]);
+  const fileEvents = await client.query('select e.* from public.file_request_events e join public.file_requests r on r.id = e.request_id where r.user_id = $1 order by e.created_at, e.id', [userId]);
+  const documents = await client.query('select document_type, original_filename, uploaded_at, purpose, deleted_at from public.supporting_documents where user_id = $1 order by uploaded_at', [userId]);
+  if (record) { delete record.id; delete record.userId; }
+  return {
+    generatedAt: new Date().toISOString(),
+    about: 'A copy of the personal data Scholars Records (Registrar / Alumni Office) holds about you. Staff names and internal notes are not included. Supporting document files are listed but not included.',
+    account: { email: account.email, pendingEmail: account.pending_email, firstName: account.first_name, lastName: account.last_name, role: account.role, accountStatus: account.account_status, recordStatus: account.record_status, emailVerifiedAt: account.email_verified_at, createdAt: account.created_at },
+    record,
+    consents: consents.rows.map((row) => ({ noticeVersion: row.notice_version, consentedAt: row.consented_at })),
+    accountRequests: requests.rows.map((row) => { const view = userRequestView(row, requestEvents.rows.filter((event) => event.request_id === row.id)); delete view.id; delete view.dataExport; return view; }),
+    fileRequests: files.rows.map((row) => { const view = userFileRequestView(row, fileEvents.rows.filter((event) => event.request_id === row.id)); delete view.id; return view; }),
+    supportingDocuments: documents.rows.map((row) => ({ documentType: DOCUMENT_TYPES[row.document_type] || row.document_type, filename: row.original_filename, purpose: row.purpose, uploadedAt: row.uploaded_at, deletedAt: row.deleted_at }))
+  };
+}
+
+app.post('/api/account-requests/data-copy', requireDb, requireAuth, async (req, res, next) => {
+  try {
+    const request = await withTransaction(async (client) => {
+      await client.query('select 1 from public.users where id = $1 for update', [req.user.id]);
+      if (await hasOpenRequest(client, req.user.id, 'data_copy')) throw new HttpError(409, 'You already have a pending copy-of-my-data request.');
+      const created = await createAccountRequest(client, req.user.id, 'data_copy');
+      await audit(client, { actorUserId: req.user.id, action: 'data_copy_requested', targetType: 'account_request', targetId: created.id, metadata: { reference: created.reference_number } });
+      return created;
+    });
+    res.status(201).json({ message: `Request ${request.reference_number} sent. Your copy will appear in My Requests once Staff complete it.` });
+  } catch (error) { next(error); }
+});
+
+app.post('/api/staff/account-requests/:id/data-copy', requireDb, requireAuth, requirePermission('account_requests'), async (req, res, next) => {
+  try {
+    const days = await withTransaction(async (client) => {
+      const request = await loadAccountRequest(client, req.params.id, req.user.id, { lock: true, type: 'data_copy' });
+      requireOpen(request);
+      const user = (await client.query('select account_status from public.users where id = $1', [request.user_id])).rows[0];
+      if (user.account_status === 'deactivated') throw new HttpError(409, 'This account was deleted.');
+      const settings = await getSettings(client);
+      const copyDays = Number(settings.data_copy_days);
+      const content = await buildDataExport(client, request.user_id);
+      await client.query('insert into public.data_exports (request_id, user_id, content, expires_at) values ($1, $2, $3, now() + make_interval(days => $4::int))', [request.id, request.user_id, JSON.stringify(content), copyDays]);
+      await decideRequest(client, request, req.user.id, 'completed');
+      await audit(client, { actorUserId: req.user.id, action: 'data_copy_completed', targetType: 'account_request', targetId: request.id, metadata: { reference: request.reference_number, availableDays: copyDays, subjectUserId: request.user_id } });
+      return copyDays;
+    });
+    res.json({ message: `Copy prepared. The user can download it from My Requests for ${days} days.` });
+  } catch (error) { next(error); }
+});
+
+app.get('/api/data-exports/:requestId', requireDb, requireAuth, async (req, res, next) => {
+  try {
+    const found = await withTransaction(async (client) => {
+      const row = (await client.query('select de.*, ar.reference_number from public.data_exports de join public.account_requests ar on ar.id = de.request_id where de.request_id = $1 and de.user_id = $2', [req.params.requestId, req.user.id])).rows[0];
+      if (!row) throw new HttpError(404, 'This copy is not available.');
+      if (new Date(row.expires_at) <= new Date()) throw new HttpError(410, 'This copy has expired. You can request a new one.');
+      await client.query('update public.data_exports set downloaded_at = now() where id = $1', [row.id]);
+      await audit(client, { actorUserId: req.user.id, action: 'data_copy_downloaded', targetType: 'account_request', targetId: row.request_id });
+      return row;
+    });
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="scholars-records-${found.reference_number}.json"`);
+    res.setHeader('Cache-Control', 'no-store');
+    res.send(JSON.stringify(found.content, null, 2));
+  } catch (error) { next(error); }
+});
+
+/* ---- account deletion as anonymization (Final Draft, Section 9.3) */
+
+app.post('/api/account-requests/deletion', requireDb, requireAuth, async (req, res, next) => {
+  const message = cleanText(req.body?.message, 1000);
+  try {
+    const request = await withTransaction(async (client) => {
+      await confirmOwnPassword(client, req.user.id, req.body?.currentPassword);
+      await client.query('select 1 from public.users where id = $1 for update', [req.user.id]);
+      const blockers = await deletionBlockers(client, req.user.id);
+      if (blockers.length) throw new HttpError(409, blockers[0], { blockers });
+      if (await hasOpenRequest(client, req.user.id, 'deletion')) throw new HttpError(409, 'You already have a pending deletion request.');
+      const created = await createAccountRequest(client, req.user.id, 'deletion', message);
+      await audit(client, { actorUserId: req.user.id, action: 'deletion_requested', targetType: 'account_request', targetId: created.id, metadata: { reference: created.reference_number } });
+      return created;
+    });
+    res.status(201).json({ message: `Deletion request ${request.reference_number} sent to Staff. You can keep using your account until it is completed.` });
+  } catch (error) { next(error); }
+});
+
+/**
+ * Erases a person's data and keeps the account row and history (Final Draft, Section 9.3).
+ * Runs inside the caller's transaction; supporting document files are deleted from storage before it commits,
+ * so a storage failure rolls everything back and the deletion can simply be retried.
+ */
+async function anonymizeUser(client, userId, { keepRequestId, actorUserId }) {
+  const before = (await client.query('select email, pending_email from public.users where id = $1 for update', [userId])).rows[0];
+  const docs = await client.query('select storage_path from public.supporting_documents where user_id = $1', [userId]);
+  await client.query(`update public.users set email = 'deleted-' || id || '@deleted.invalid', pending_email = null, password_hash = '!deleted',
+    account_status = 'deactivated', role = 'user', resubmission_blocked = false, resubmission_block_reason = null, updated_at = now() where id = $1`, [userId]);
+  await client.query("update public.user_profiles set first_name = 'Deleted', last_name = 'user', updated_at = now() where user_id = $1", [userId]);
+  await client.query('delete from public.user_records where user_id = $1', [userId]);
+  await client.query("update public.supporting_documents set original_filename = 'deleted', deleted_at = coalesce(deleted_at, now()) where user_id = $1", [userId]);
+  await client.query('update public.account_requests set user_message = null where user_id = $1', [userId]);
+  await client.query('update public.correction_details set old_value = null, requested_value = null, reason = null where request_id in (select id from public.account_requests where user_id = $1)', [userId]);
+  // Other open account requests close; reference numbers and history stay.
+  const open = await client.query('select id, status from public.account_requests where user_id = $1 and status = any($2) and id <> $3 for update', [userId, [...OPEN_REVIEW_STATUSES, 'needs_correction'], keepRequestId]);
+  for (const row of open.rows) {
+    await client.query("update public.account_requests set status = 'cancelled', staff_reason = 'Account deleted', decided_at = now(), updated_at = now() where id = $1", [row.id]);
+    await requestEvent(client, row.id, actorUserId, row.status, 'cancelled', 'Account deleted');
+  }
+  await client.query("update public.file_requests set purpose = null, description = case when description is null then null else '[deleted]' end, updated_at = now() where user_id = $1", [userId]);
+  await client.query('delete from public.data_exports where user_id = $1', [userId]);
+  await client.query('delete from public.auth_sessions where user_id = $1', [userId]);
+  await client.query('delete from public.email_action_tokens where user_id = $1', [userId]);
+  await client.query('update public.staff_assignments set position_title = null where user_id = $1', [userId]);
+  await client.query('delete from public.audit_personal_details where subject_user_id = $1', [userId]);
+  const paths = docs.rows.map((row) => row.storage_path);
+  if (paths.length) {
+    if (!storageConfigured) throw new HttpError(503, 'Document storage is not configured, so the documents cannot be deleted. Nothing was changed.');
+    await storageRequest('DELETE', `object/${documentsBucket}`, { body: JSON.stringify({ prefixes: paths }), headers: { 'Content-Type': 'application/json' } });
+  }
+  return { emails: [before.email, before.pending_email].filter(Boolean), documentsDeleted: paths.length, requestsClosed: open.rowCount };
+}
+
+/** Simulated mail only: the Dev Outbox stands in for a mailbox, so the person's messages go too. */
+async function scrubOutbox(emails) {
+  if (emailMode !== 'simulated' || !emails.length) return;
+  const outbox = await readOutbox();
+  await writeOutbox(outbox.filter((entry) => !emails.includes(entry.to)));
+}
+
+app.post('/api/staff/account-requests/:id/deletion', requireDb, requireAuth, requirePermission('account_requests'), async (req, res, next) => {
+  const decision = String(req.body?.decision || '');
+  const reason = cleanText(req.body?.reason, 1000);
+  if (!['completed', 'declined'].includes(decision)) return res.status(400).json({ error: 'Decision must be completed or declined.' });
+  if (decision === 'declined' && !reason) return res.status(400).json({ error: 'A reason is required to decline a deletion.' });
+  try {
+    const result = await withTransaction(async (client) => {
+      if (decision === 'completed') await confirmOwnPassword(client, req.user.id, req.body?.currentPassword);
+      const request = await loadAccountRequest(client, req.params.id, req.user.id, { lock: true, type: 'deletion' });
+      requireOpen(request);
+      if (decision === 'declined') {
+        await decideRequest(client, request, req.user.id, 'declined', reason);
+        await audit(client, { actorUserId: req.user.id, action: 'deletion_declined', targetType: 'account_request', targetId: request.id, metadata: { reference: request.reference_number, reason, subjectUserId: request.user_id } });
+        return null;
+      }
+      await client.query('select 1 from public.users where id = $1 for update', [request.user_id]);
+      const blockers = await deletionBlockers(client, request.user_id);
+      if (blockers.length) throw new HttpError(409, blockers[0], { blockers });
+      await decideRequest(client, request, req.user.id, 'completed');
+      const erased = await anonymizeUser(client, request.user_id, { keepRequestId: request.id, actorUserId: req.user.id });
+      // The deletion is logged without the erased details.
+      await audit(client, { actorUserId: req.user.id, action: 'account_deleted', targetType: 'user', targetId: request.user_id, metadata: { reference: request.reference_number, documentsDeleted: erased.documentsDeleted, requestsClosed: erased.requestsClosed } });
+      return erased;
+    });
+    if (result) await scrubOutbox(result.emails).catch((error) => console.error('[outbox] scrub failed', error.message));
+    res.json({ message: result ? `Account deleted. ${result.documentsDeleted} document${result.documentsDeleted === 1 ? '' : 's'} removed from storage; history now shows "Deleted user".` : 'Deletion declined. The user can see your reason.' });
+  } catch (error) { next(error); }
+});
+
+/* ---- audit history (Final Draft, Section 4.1: audit_view; system-wide log for Super Admins) */
+
+const AUDIT_SELECT = `
+  select a.id, a.actor_user_id, a.action, a.target_type, a.target_id, a.metadata, a.created_at, d.details,
+         case when a.actor_user_id is null then null else ${STAFF_NAME_SQL('')} end as actor_name
+  from public.audit_logs a
+  left join public.users u on u.id = a.actor_user_id
+  left join public.user_profiles p on p.user_id = a.actor_user_id
+  left join public.audit_personal_details d on d.audit_log_id = a.id`;
+
+function auditView(row) {
+  return { id: Number(row.id), action: row.action, targetType: row.target_type, targetId: row.target_id, metadata: row.metadata, personal: row.details || null, createdAt: row.created_at, actor: row.actor_name || (row.actor_user_id ? 'Unknown account' : 'System') };
+}
+
+app.get('/api/staff/audit/users/:userId', requireDb, requireAuth, requirePermission('audit_view'), async (req, res, next) => {
+  if (req.params.userId === req.user.id) return res.status(403).json({ error: 'You cannot view the audit history of your own account.' });
+  try {
+    const entries = await withTransaction(async (client) => {
+      const id = req.params.userId;
+      const result = await client.query(`${AUDIT_SELECT}
+        where (a.target_type = 'user' and a.target_id = $1::text)
+           or a.metadata->>'subjectUserId' = $1::text
+           or a.actor_user_id = $1::uuid
+           or (a.target_type = 'account_request' and a.target_id in (select id::text from public.account_requests where user_id = $1::uuid))
+           or (a.target_type = 'file_request' and a.target_id in (select id::text from public.file_requests where user_id = $1::uuid))
+           or (a.target_type = 'supporting_document' and a.target_id in (select id::text from public.supporting_documents where user_id = $1::uuid))
+        order by a.created_at desc, a.id desc limit 200`, [id]);
+      await audit(client, { actorUserId: req.user.id, action: 'audit_history_viewed', targetType: 'user', targetId: id, metadata: { subjectUserId: id } });
+      return result.rows.map(auditView);
+    });
+    res.json({ entries });
+  } catch (error) { next(error); }
+});
+
+app.get('/api/staff/audit/requests/:type/:id', requireDb, requireAuth, requirePermission('audit_view'), async (req, res, next) => {
+  const table = { account_request: 'account_requests', file_request: 'file_requests' }[req.params.type];
+  if (!table) return res.status(400).json({ error: 'Unknown request type.' });
+  try {
+    const entries = await withTransaction(async (client) => {
+      const owner = (await client.query(`select user_id from public.${table} where id = $1`, [req.params.id])).rows[0];
+      if (!owner) throw new HttpError(404, 'Request not found.');
+      if (owner.user_id === req.user.id) throw new HttpError(403, 'You cannot view the audit history of your own request.');
+      const result = await client.query(`${AUDIT_SELECT} where a.target_type = $1 and a.target_id = $2 order by a.created_at desc, a.id desc limit 200`, [req.params.type, req.params.id]);
+      await audit(client, { actorUserId: req.user.id, action: 'audit_history_viewed', targetType: req.params.type, targetId: req.params.id, metadata: { subjectUserId: owner.user_id } });
+      return result.rows.map(auditView);
+    });
+    res.json({ entries });
+  } catch (error) { next(error); }
+});
+
+const AUDIT_PAGE_SIZE = 50;
+
+app.get('/api/admin/audit', requireDb, requireAuth, requireRole('super_admin'), async (req, res, next) => {
+  const conditions = [];
+  const params = [];
+  const add = (sql, value) => { params.push(value); conditions.push(sql.replace('$?', `$${params.length}`)); };
+  const action = cleanText(req.query.action, 80);
+  const targetType = cleanText(req.query.targetType, 40);
+  const from = cleanText(req.query.from, 10);
+  const to = cleanText(req.query.to, 10);
+  const before = Number(req.query.before);
+  if ([from, to].some((value) => value && !/^\d{4}-\d{2}-\d{2}$/.test(value))) return res.status(400).json({ error: 'Dates must be YYYY-MM-DD.' });
+  if (action) add('a.action = $?', action);
+  if (targetType) add('a.target_type = $?', targetType);
+  if (from) add("a.created_at >= ($?::date::timestamp at time zone 'Asia/Manila')", from);
+  if (to) add("a.created_at < (($?::date + 1)::timestamp at time zone 'Asia/Manila')", to);
+  if (Number.isInteger(before) && before > 0) add('a.id < $?', before);
+  try {
+    const result = await pool.query(`${AUDIT_SELECT} ${conditions.length ? `where ${conditions.join(' and ')}` : ''} order by a.id desc limit ${AUDIT_PAGE_SIZE + 1}`, params);
+    const actions = await pool.query('select distinct action from public.audit_logs order by action');
+    const rows = result.rows.slice(0, AUDIT_PAGE_SIZE).map(auditView);
+    res.json({ entries: rows, nextBefore: result.rowCount > AUDIT_PAGE_SIZE ? rows[rows.length - 1].id : null, actions: actions.rows.map((row) => row.action) });
+  } catch (error) { next(error); }
+});
+
+/* ---- system settings (Super Admin; Final Draft, Section 17) */
+
+const SETTING_RULES = {
+  pickup_window_days: { label: 'Pickup window', min: 1, max: 365 },
+  archive_after_days: { label: 'Archive after', min: 0, max: 90 },
+  document_retention_days: { label: 'Document retention', min: 1, max: 3650 },
+  data_copy_days: { label: 'Data copy availability', min: 1, max: 90 }
+};
+
+function settingsView(settings) {
+  return { officeHours: settings.office_hours, pickupWindowDays: Number(settings.pickup_window_days), archiveAfterDays: Number(settings.archive_after_days), documentRetentionDays: Number(settings.document_retention_days), dataCopyDays: Number(settings.data_copy_days), timeZone: settings.time_zone };
+}
+
+app.get('/api/admin/settings', requireDb, requireAuth, requireRole('super_admin'), async (_req, res, next) => {
+  try { res.json({ settings: settingsView(await getSettings()), rules: SETTING_RULES }); } catch (error) { next(error); }
+});
+
+app.put('/api/admin/settings', requireDb, requireAuth, requireRole('super_admin'), async (req, res, next) => {
+  const body = req.body || {};
+  const proposed = {};
+  const keyFor = { pickupWindowDays: 'pickup_window_days', archiveAfterDays: 'archive_after_days', documentRetentionDays: 'document_retention_days', dataCopyDays: 'data_copy_days' };
+  for (const [field, key] of Object.entries(keyFor)) {
+    if (body[field] === undefined) continue;
+    const value = Number(body[field]);
+    const rule = SETTING_RULES[key];
+    if (!Number.isInteger(value) || value < rule.min || value > rule.max) return res.status(400).json({ error: `${rule.label} must be a whole number of days from ${rule.min} to ${rule.max}.` });
+    proposed[key] = value;
+  }
+  if (body.officeHours !== undefined) {
+    const { days, open, close } = body.officeHours || {};
+    const time = /^([01]\d|2[0-3]):[0-5]\d$/;
+    if (!Array.isArray(days) || !days.length || days.some((day) => !Number.isInteger(day) || day < 0 || day > 6) || new Set(days).size !== days.length) return res.status(400).json({ error: 'Choose at least one office day.' });
+    if (!time.test(String(open)) || !time.test(String(close)) || close <= open) return res.status(400).json({ error: 'Office hours must close after they open.' });
+    proposed.office_hours = { days: [...days].sort(), open, close };
+  }
+  if (!Object.keys(proposed).length) return res.status(400).json({ error: 'Nothing to change.' });
+  try {
+    const result = await withTransaction(async (client) => {
+      await confirmOwnPassword(client, req.user.id, body.currentPassword);
+      const current = await getSettings(client);
+      const changes = {};
+      for (const [key, value] of Object.entries(proposed)) {
+        if (JSON.stringify(current[key]) === JSON.stringify(value)) continue;
+        changes[key] = { from: current[key], to: value };
+        await client.query('insert into public.app_settings (key, value, updated_at, updated_by) values ($1, $2, now(), $3) on conflict (key) do update set value = excluded.value, updated_at = now(), updated_by = excluded.updated_by', [key, JSON.stringify(value), req.user.id]);
+      }
+      if (!Object.keys(changes).length) throw new HttpError(400, 'Nothing was changed.');
+      await audit(client, { actorUserId: req.user.id, action: 'settings_changed', targetType: 'settings', metadata: { changes } });
+      return { settings: settingsView(await getSettings(client)), changed: Object.keys(changes) };
+    });
+    res.json({ message: `Settings saved (${result.changed.length} changed). They apply immediately.`, ...result });
+  } catch (error) { next(error); }
+});
+
+/* ---- daily job: document retention and expired data copies (Final Draft, Sections 16 and 17) */
+
+const UNSENT_CORRECTION_UPLOAD_HOURS = 24;
+
+async function runRetentionMaintenance({ retentionDays, actorUserId = null } = {}) {
+  return withTransaction(async (client) => {
+    await client.query("select pg_advisory_xact_lock(hashtext('scholars-records-retention'))");
+    const settings = await getSettings(client);
+    const days = Number.isInteger(retentionDays) ? retentionDays : Number(settings.document_retention_days);
+    const source = actorUserId ? 'manual_run' : 'daily_job';
+    // Documents whose request reached a final decision more than the retention period ago,
+    // plus correction uploads that were never sent with a request.
+    const due = await client.query(`
+      select d.id, d.user_id, d.storage_path, 'retention' as why
+      from public.supporting_documents d join public.account_requests ar on ar.id = d.request_id
+      where d.deleted_at is null and ar.status = any($1::public.account_request_status[]) and ar.decided_at <= now() - make_interval(days => $2::int)
+      union all
+      select d.id, d.user_id, d.storage_path, 'unsent_correction_upload'
+      from public.supporting_documents d
+      where d.deleted_at is null and d.purpose = 'correction' and d.request_id is null and d.uploaded_at <= now() - make_interval(hours => $3::int)`,
+      [FINAL_REQUEST_STATUSES, days, UNSENT_CORRECTION_UPLOAD_HOURS]);
+    let documentsDeleted = 0;
+    if (due.rowCount && storageConfigured) {
+      await storageRequest('DELETE', `object/${documentsBucket}`, { body: JSON.stringify({ prefixes: due.rows.map((row) => row.storage_path) }), headers: { 'Content-Type': 'application/json' } });
+      await client.query('update public.supporting_documents set deleted_at = now() where id = any($1::uuid[])', [due.rows.map((row) => row.id)]);
+      for (const row of due.rows) {
+        await audit(client, { actorUserId, action: 'document_retention_deleted', targetType: 'supporting_document', targetId: row.id, metadata: { subjectUserId: row.user_id, reason: row.why, retentionDays: days, source } });
+      }
+      documentsDeleted = due.rowCount;
+    } else if (due.rowCount) {
+      console.error(`[retention] ${due.rowCount} documents are due but storage is not configured; skipped.`);
+    }
+    const expired = await client.query('delete from public.data_exports where expires_at <= now() returning request_id, user_id');
+    for (const row of expired.rows) {
+      await audit(client, { actorUserId, action: 'data_copy_expired', targetType: 'account_request', targetId: row.request_id, metadata: { subjectUserId: row.user_id, source } });
+    }
+    const skipped = storageConfigured ? 0 : due.rowCount;
+    if (documentsDeleted || expired.rowCount || actorUserId) {
+      await audit(client, { actorUserId, action: 'retention_job_run', metadata: { documentsDeleted, dataCopiesExpired: expired.rowCount, retentionDays: days, documentsSkipped: skipped, source } });
+    }
+    return { documentsDeleted, dataCopiesExpired: expired.rowCount, retentionDays: days, documentsSkipped: skipped };
+  });
+}
+
+app.post('/api/admin/jobs/retention', requireDb, requireAuth, requireRole('super_admin'), async (req, res, next) => {
+  const raw = req.body?.retentionDays;
+  const retentionDays = raw === undefined || raw === null || raw === '' ? undefined : Number(raw);
+  if (retentionDays !== undefined && nodeEnv === 'production') return res.status(403).json({ error: 'Test windows cannot be used in production.' });
+  if (retentionDays !== undefined && (!Number.isInteger(retentionDays) || retentionDays < 0 || retentionDays > 3650)) return res.status(400).json({ error: 'Retention must be whole days between 0 and 3650.' });
+  try {
+    const result = await runRetentionMaintenance({ retentionDays, actorUserId: req.user.id });
+    res.json({ message: `Job ran: ${result.documentsDeleted} document${result.documentsDeleted === 1 ? '' : 's'} deleted, ${result.dataCopiesExpired} expired data cop${result.dataCopiesExpired === 1 ? 'y' : 'ies'} removed.`, ...result });
   } catch (error) { next(error); }
 });
 

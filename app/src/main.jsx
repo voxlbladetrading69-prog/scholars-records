@@ -22,8 +22,10 @@ const RECORD_STATUS_LABELS = {
 };
 const REQUEST_STATUS_LABELS = {
   pending: 'Pending', under_review: 'Under review', needs_correction: 'Needs correction',
-  approved: 'Approved', rejected: 'Rejected', cancelled: 'Cancelled', completed: 'Completed'
+  approved: 'Approved', rejected: 'Rejected', cancelled: 'Cancelled', completed: 'Completed',
+  applied: 'Applied', declined: 'Declined'
 };
+const REQUEST_TYPE_LABELS = { verification: 'Verification', correction: 'Correction', deletion: 'Account deletion', data_copy: 'Copy of my data' };
 const METHOD_LABELS = {
   supporting_document: 'Supporting document',
   registrar_record_match: 'Registrar record match (no document)',
@@ -93,8 +95,8 @@ function officeHoursText(hours) {
 }
 
 function statusTone(status) {
-  if (['approved', 'completed', 'ready_for_pickup', 'released'].includes(status)) return 'ok';
-  if (['needs_correction', 'rejected', 'discarded', 'not_collected'].includes(status)) return 'bad';
+  if (['approved', 'completed', 'applied', 'ready_for_pickup', 'released'].includes(status)) return 'ok';
+  if (['needs_correction', 'rejected', 'declined', 'discarded', 'not_collected'].includes(status)) return 'bad';
   if (['not_started', 'draft', 'cancelled'].includes(status)) return 'neutral';
   return 'warn';
 }
@@ -493,7 +495,7 @@ function DocumentsSection({ setMessage }) {
   );
 }
 
-function MyRequests({ requests, fileRequests = [], archivedCount = 0, includeArchived = false, onToggleArchived, onCancelFile }) {
+function MyRequests({ requests, fileRequests = [], archivedCount = 0, includeArchived = false, onToggleArchived, onCancelFile, setMessage }) {
   const [open, setOpen] = useState(null);
   return (
     <section className="card">
@@ -546,13 +548,20 @@ function MyRequests({ requests, fileRequests = [], archivedCount = 0, includeArc
             <li key={request.id} className="request-item">
               <button type="button" className="list-row as-button" onClick={() => setOpen(open === request.id ? null : request.id)}>
                 <span>
-                  <strong>{request.referenceNumber} · Verification</strong>
-                  <small>{METHOD_LABELS[request.verificationMethod] || ''} · Requested {formatDate(request.createdAt)}</small>
+                  <strong>{request.referenceNumber} · {REQUEST_TYPE_LABELS[request.requestType] || request.requestType}</strong>
+                  <small>{request.requestType === 'verification' ? `${METHOD_LABELS[request.verificationMethod] || ''} · ` : request.correction ? `${request.correction.fieldLabel} · ` : ''}Requested {formatDate(request.createdAt)}</small>
                 </span>
                 <Pill tone={statusTone(request.status)}>{REQUEST_STATUS_LABELS[request.status] || request.status}</Pill>
               </button>
               {open === request.id && (
                 <div className="timeline">
+                  {request.correction && (
+                    <p className="muted small">Change {request.correction.fieldLabel.toLowerCase()}{request.correction.oldValue !== null ? ` from "${displayValue(request.correction.field, request.correction.oldValue)}"` : ''} to "{displayValue(request.correction.field, request.correction.requestedValue)}". Reason: {request.correction.reason}</p>
+                  )}
+                  {request.requestType === 'data_copy' && request.status === 'completed' && (request.dataExport?.available
+                    ? <div className="button-row"><button type="button" onClick={() => downloadDataCopy(request, setMessage)}>Download my data (JSON)</button><small className="muted">Available until {formatDate(request.dataExport.expiresAt)}</small></div>
+                    : <p className="muted small">This copy has expired. You can request a new one in Account settings.</p>)}
+                  {request.requestType === 'deletion' && request.status === 'pending' && <p className="muted small">Staff will erase your personal data when they complete this request.</p>}
                   {request.staffReason && <p className="message">Staff reason: {request.staffReason}</p>}
                   <ol>
                     {request.timeline.map((event, index) => (
@@ -640,8 +649,8 @@ const USER_FEATURES = [
   { key: 'sharing', label: 'Sharing and privacy', detail: 'Choose what may be shared about you.' }
 ];
 
-// Features already built; the others arrive in Phase 5.
-const AVAILABLE_FEATURES = ['file_requests'];
+// Features already built. Sharing and privacy preferences are not specified yet.
+const AVAILABLE_FEATURES = ['file_requests', 'corrections'];
 
 function LockedFeatures({ approved, onLockedClick, onOpen }) {
   return (
@@ -897,12 +906,14 @@ function UserArea({ user, setMessage, showLoginPrompt = false, onLoginPromptShow
         </article>
       </section>
       <PickupReminders fileRequests={state.fileRequests} meta={meta} closures={closureData?.closures} />
-      {user.role === 'user' && <LockedFeatures approved={approved} onLockedClick={() => setDialogOpen(true)} onOpen={() => document.getElementById('file-request-form')?.scrollIntoView({ behavior: 'smooth', block: 'start' })} />}
+      {user.role === 'user' && <LockedFeatures approved={approved} onLockedClick={() => setDialogOpen(true)} onOpen={(key) => document.getElementById(key === 'corrections' ? 'correction-form' : 'file-request-form')?.scrollIntoView({ behavior: 'smooth', block: 'start' })} />}
       <AnnouncementsFeed announcements={announcements} />
       {approved && <FileRequestForm meta={meta} fileRequests={state.fileRequests} onCreated={reload} setMessage={setMessage} />}
       <RecordWizard user={user} state={state} reload={reload} setMessage={setMessage} />
+      {approved && <CorrectionForm record={state.record} requests={state.requests} setMessage={setMessage} onCreated={reload} />}
       {closureData && <ClosureDaysCard data={closureData} pickupDates={state.fileRequests.filter((request) => request.status === 'ready_for_pickup').map((request) => request.pickupDate)} />}
-      <MyRequests requests={state.requests} fileRequests={state.fileRequests} archivedCount={state.archivedCount} includeArchived={includeArchived} onToggleArchived={setIncludeArchived} onCancelFile={cancelFile} />
+      <MyRequests requests={state.requests} fileRequests={state.fileRequests} archivedCount={state.archivedCount} includeArchived={includeArchived} onToggleArchived={setIncludeArchived} onCancelFile={cancelFile} setMessage={setMessage} />
+      <AccountSettings user={user} setMessage={setMessage} onChanged={reload} />
     </>
   );
 }
@@ -1034,6 +1045,7 @@ function RequestDetail({ requestId, currentUser, onClose, onChanged, setMessage 
           )}
         </div>
       </div>
+      <AuditHistory path={`/staff/audit/requests/account_request/${request.id}`} currentUser={currentUser} setMessage={setMessage} />
     </section>
   );
 }
@@ -1094,35 +1106,47 @@ function BlockForm({ onBlock, disabled }) {
   );
 }
 
+const ACCOUNT_TYPE_FILTERS = [{ key: '', label: 'All types' }, ...Object.entries(REQUEST_TYPE_LABELS).map(([key, label]) => ({ key, label }))];
+
 function AccountRequestsPanel({ currentUser, setMessage }) {
   const [view, setView] = useState('open');
+  const [type, setType] = useState('');
   const [requests, setRequests] = useState([]);
+  const [openCounts, setOpenCounts] = useState({});
   const [selected, setSelected] = useState(null);
   const load = useCallback(async () => {
-    try { setRequests((await api(`/staff/account-requests?view=${view}`)).requests); }
-    catch (error) { setMessage(error.message); }
-  }, [view, setMessage]);
+    try {
+      const data = await api(`/staff/account-requests?view=${view}${type ? `&type=${type}` : ''}`);
+      setRequests(data.requests);
+      setOpenCounts(data.openCounts || {});
+    } catch (error) { setMessage(error.message); }
+  }, [view, type, setMessage]);
   useEffect(() => { load(); }, [load]);
 
-  if (selected) return <RequestDetail requestId={selected} currentUser={currentUser} onClose={() => { setSelected(null); load(); }} onChanged={load} setMessage={setMessage} />;
+  const close = () => { setSelected(null); load(); };
+  if (selected?.type === 'verification') return <RequestDetail requestId={selected.id} currentUser={currentUser} onClose={close} onChanged={load} setMessage={setMessage} />;
+  if (selected) return <AccountRequestDetail requestId={selected.id} currentUser={currentUser} onClose={close} onChanged={load} setMessage={setMessage} />;
 
   return (
     <section className="card">
       <div className="card-heading">
-        <div><h2>Account Requests</h2><p className="muted">Verification requests, oldest first. Your own requests never appear here.</p></div>
+        <div><h2>Account Requests</h2><p className="muted">Verification, correction, deletion, and copy-of-data requests, oldest first. Not claimed: the first decision saved wins. Your own requests never appear here.</p></div>
         <button type="button" className="secondary" onClick={load}>Refresh</button>
       </div>
       <div className="tabs">
         {STAFF_VIEWS.map((item) => <button key={item.key} type="button" className={view === item.key ? 'tab active' : 'tab'} onClick={() => setView(item.key)}>{item.label}</button>)}
       </div>
+      <div className="tabs compact type-filter" role="group" aria-label="Request type">
+        {ACCOUNT_TYPE_FILTERS.map((item) => <button key={item.key} type="button" className={type === item.key ? 'tab active' : 'tab'} onClick={() => setType(item.key)}>{item.label}{item.key && openCounts[item.key] ? ` (${openCounts[item.key]})` : ''}</button>)}
+      </div>
       {requests.length === 0 ? <p className="empty">No requests here.</p> : (
         <ul className="list">
           {requests.map((request) => (
             <li key={request.id}>
-              <button type="button" className="list-row as-button" onClick={() => setSelected(request.id)}>
+              <button type="button" className="list-row as-button" onClick={() => setSelected({ id: request.id, type: request.request_type })}>
                 <span>
-                  <strong>{request.reference_number} · {request.first_name} {request.last_name}</strong>
-                  <small>{METHOD_LABELS[request.verification_method]} · {formatDate(request.created_at)}{request.resubmission_blocked ? ' · resubmission blocked' : ''}</small>
+                  <strong>{request.reference_number} · {REQUEST_TYPE_LABELS[request.request_type]} · {request.account_status === 'deactivated' ? 'Deleted user' : `${request.first_name} ${request.last_name}`}</strong>
+                  <small>{request.request_type === 'verification' ? METHOD_LABELS[request.verification_method] : request.correction_field_label || REQUEST_TYPE_LABELS[request.request_type]} · {formatDate(request.created_at)}{request.resubmission_blocked ? ' · resubmission blocked' : ''}</small>
                 </span>
                 <Pill tone={statusTone(request.status)}>{REQUEST_STATUS_LABELS[request.status]}</Pill>
               </button>
@@ -1307,6 +1331,7 @@ function FileRequestDetail({ requestId, currentUser, meta, onClose, onChanged, s
           </div>
         ) : <button type="button" className="link-button" onClick={() => setShowDiscard(true)}>Discard this request…</button>)}
       </div>
+      <AuditHistory path={`/staff/audit/requests/file_request/${requestId}`} currentUser={currentUser} setMessage={setMessage} />
     </section>
   );
 }
@@ -1706,6 +1731,7 @@ function RecordLookupDetail({ userId, currentUser, onClose, setMessage }) {
       </div>
       {canEdit && !editing && <div className="actions"><button type="button" className="secondary" onClick={() => setEditing(true)}>Edit record</button></div>}
       {canEdit && editing && <RecordEditForm userId={userId} record={record} setMessage={setMessage} onCancel={() => setEditing(false)} onSaved={() => { setEditing(false); load(); }} />}
+      <AuditHistory path={`/staff/audit/users/${userId}`} currentUser={currentUser} setMessage={setMessage} />
     </section>
   );
 }
@@ -1861,6 +1887,517 @@ function StaffAccountsPanel({ currentUser, setMessage }) {
   );
 }
 
+/* ------------------------------------------------------------------ Phase 5: data rights, account settings, audit, settings */
+
+// Mirrors the server's CORRECTION_FIELDS (Final Draft, Section 9.2). Name and date-of-birth changes need a document.
+const CORRECTION_FIELD_OPTIONS = [
+  { key: 'firstName', label: 'First name', document: true },
+  { key: 'middleName', label: 'Middle name', document: true },
+  { key: 'lastName', label: 'Last name', document: true },
+  { key: 'nameSuffix', label: 'Suffix', document: true },
+  { key: 'formerOrMaidenName', label: 'Former or maiden name', document: true },
+  { key: 'dateOfBirth', label: 'Date of birth', document: true, input: 'date' },
+  { key: 'studentAlumniId', label: 'Student / alumni ID' },
+  { key: 'academicStatus', label: 'Status (graduating student or alumnus)', input: 'status' },
+  { key: 'collegeDepartmentProgram', label: 'College / department and program' },
+  { key: 'yearAdmitted', label: 'Year admitted', input: 'year' },
+  { key: 'graduationYear', label: 'Graduation year', input: 'year' }
+];
+const CORRECTION_DOCUMENT_TYPES = {
+  marriage_certificate: 'Marriage certificate', court_order: 'Court order', birth_certificate: 'Birth certificate',
+  school_id: 'School ID', alumni_id: 'Alumni ID', diploma: 'Diploma', other_correction_proof: 'Other proof for a correction'
+};
+const WEEKDAY_SHORT = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+
+function displayValue(key, value) {
+  if (value === null || value === undefined || value === '') return '—';
+  if (key === 'academicStatus') return value === 'alumnus' ? 'Alumnus' : value === 'graduating_student' ? 'Graduating student' : value;
+  return String(value);
+}
+
+async function uploadDocument(file, documentType, purpose) {
+  const response = await fetch(`${API}/records/me/documents`, {
+    method: 'POST',
+    credentials: 'include',
+    headers: { 'Content-Type': file.type, 'X-Document-Type': documentType, 'X-Filename': encodeURIComponent(file.name), 'X-Document-Purpose': purpose },
+    body: file
+  });
+  const result = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(result.error || 'Upload failed.');
+  return result.document;
+}
+
+async function downloadDataCopy(request, setMessage) {
+  try {
+    const response = await fetch(`${API}/data-exports/${request.id}`, { credentials: 'include' });
+    if (!response.ok) throw new Error((await response.json().catch(() => ({}))).error || 'Download failed.');
+    const url = URL.createObjectURL(await response.blob());
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `scholars-records-${request.referenceNumber}.json`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  } catch (error) { setMessage(error.message); }
+}
+
+function ConfirmEmailPage() {
+  const [state, setState] = useState({ busy: true, message: '', ok: false });
+  const started = React.useRef(false);
+  useEffect(() => {
+    if (started.current) return;
+    started.current = true;
+    const token = new URLSearchParams(window.location.search).get('token');
+    post('/auth/confirm-email-change', { token })
+      .then((data) => setState({ busy: false, message: data.message, ok: true }))
+      .catch((error) => setState({ busy: false, message: error.message, ok: false }));
+  }, []);
+  return (
+    <section className="card narrow">
+      <p className="eyebrow">EMAIL CHANGE</p>
+      <h2>{state.busy ? 'Confirming your new email…' : state.ok ? 'Email changed' : 'Could not change your email'}</h2>
+      {!state.busy && <p className={state.ok ? 'message' : 'message message-bad'}>{state.message}</p>}
+      {!state.busy && <a href="/">Go to Scholars Records</a>}
+    </section>
+  );
+}
+
+function AccountSettings({ user, setMessage, onChanged }) {
+  const [account, setAccount] = useState(null);
+  const [emailForm, setEmailForm] = useState({ newEmail: '', currentPassword: '' });
+  const [passwordForm, setPasswordForm] = useState({ currentPassword: '', newPassword: '', confirm: '' });
+  const [deletionForm, setDeletionForm] = useState({ open: false, message: '', currentPassword: '', understood: false });
+  const [busy, setBusy] = useState('');
+  const load = useCallback(() => api('/account').then(setAccount).catch((error) => setMessage(error.message)), [setMessage]);
+  useEffect(() => { load(); }, [load]);
+
+  async function run(key, work) {
+    setBusy(key);
+    try { setMessage((await work()).message); await load(); onChanged?.(); return true; }
+    catch (error) { setMessage(error.message); return false; }
+    finally { setBusy(''); }
+  }
+
+  if (!account) return <section className="card"><h2>Account settings</h2><p className="muted">Loading…</p></section>;
+  const passwordMismatch = passwordForm.confirm && passwordForm.newPassword !== passwordForm.confirm;
+  return (
+    <section className="card" id="account-settings">
+      <h2>Account settings</h2>
+      <div className="settings-grid">
+        <div>
+          <h3>Email</h3>
+          <p className="muted small">You log in with <strong>{account.email}</strong>.</p>
+          {account.pendingEmail && (
+            <div className="info-box">
+              <p>Waiting for you to confirm <strong>{account.pendingEmail}</strong>. Open the link sent there; until then your current email stays in use.</p>
+              <button type="button" className="secondary" disabled={busy === 'cancel-email'} onClick={() => run('cancel-email', () => api('/account/email/pending', { method: 'DELETE' }))}>Cancel email change</button>
+            </div>
+          )}
+          <form className="form" onSubmit={async (event) => { event.preventDefault(); if (await run('email', () => post('/account/email', emailForm))) setEmailForm({ newEmail: '', currentPassword: '' }); }}>
+            <label>New email<input type="email" value={emailForm.newEmail} onChange={(e) => setEmailForm({ ...emailForm, newEmail: e.target.value })} autoComplete="email" /></label>
+            <label>Current password<input type="password" value={emailForm.currentPassword} onChange={(e) => setEmailForm({ ...emailForm, currentPassword: e.target.value })} autoComplete="current-password" /></label>
+            <div className="button-row"><button type="submit" className="secondary" disabled={busy === 'email' || !emailForm.newEmail || !emailForm.currentPassword}>Send verification link</button></div>
+          </form>
+        </div>
+        <div>
+          <h3>Password</h3>
+          <form className="form" onSubmit={async (event) => { event.preventDefault(); if (await run('password', () => post('/account/password', passwordForm))) setPasswordForm({ currentPassword: '', newPassword: '', confirm: '' }); }}>
+            <label>Current password<input type="password" value={passwordForm.currentPassword} onChange={(e) => setPasswordForm({ ...passwordForm, currentPassword: e.target.value })} autoComplete="current-password" /></label>
+            <label>New password (at least 12 characters)<input type="password" value={passwordForm.newPassword} onChange={(e) => setPasswordForm({ ...passwordForm, newPassword: e.target.value })} autoComplete="new-password" minLength={12} /></label>
+            <label>Repeat new password<input type="password" value={passwordForm.confirm} onChange={(e) => setPasswordForm({ ...passwordForm, confirm: e.target.value })} autoComplete="new-password" aria-invalid={Boolean(passwordMismatch)} /></label>
+            {passwordMismatch && <p className="field-error">The new passwords do not match.</p>}
+            <div className="button-row"><button type="submit" className="secondary" disabled={busy === 'password' || !passwordForm.currentPassword || passwordForm.newPassword.length < 12 || passwordForm.newPassword !== passwordForm.confirm}>Change password</button></div>
+          </form>
+        </div>
+      </div>
+
+      <h3>Your data</h3>
+      <div className="settings-grid">
+        <div>
+          <p className="muted small">Get a copy of the personal data this system holds about you. Staff prepare it, then you can download it from My Requests for a limited time.</p>
+          <button type="button" className="secondary" disabled={busy === 'copy' || account.openDataCopy} onClick={() => run('copy', () => post('/account-requests/data-copy'))}>{account.openDataCopy ? 'Copy requested' : 'Request a copy of my data'}</button>
+        </div>
+        <div>
+          <p className="muted small">Deleting your account erases your name, record, contact details, and documents. Request numbers and history stay, shown as "Deleted user". This cannot be undone.</p>
+          {account.openDeletion ? <p className="info-box">Your deletion request is waiting for Staff. You can keep using your account until then.</p>
+            : account.deletionBlockers.length ? (
+              <div className="info-box"><p><strong>You cannot request deletion yet:</strong></p><ul>{account.deletionBlockers.map((text) => <li key={text}>{text}</li>)}</ul></div>
+            ) : !deletionForm.open ? (
+              <button type="button" className="danger" onClick={() => setDeletionForm({ ...deletionForm, open: true })}>Request account deletion…</button>
+            ) : (
+              <form className="form inset" onSubmit={async (event) => {
+                event.preventDefault();
+                if (await run('delete', () => post('/account-requests/deletion', { message: deletionForm.message, currentPassword: deletionForm.currentPassword }))) setDeletionForm({ open: false, message: '', currentPassword: '', understood: false });
+              }}>
+                <label>Anything Staff should know (optional)<textarea value={deletionForm.message} onChange={(e) => setDeletionForm({ ...deletionForm, message: e.target.value })} maxLength={1000} /></label>
+                <label>Current password<input type="password" value={deletionForm.currentPassword} onChange={(e) => setDeletionForm({ ...deletionForm, currentPassword: e.target.value })} autoComplete="current-password" /></label>
+                <label className="check"><input type="checkbox" checked={deletionForm.understood} onChange={(e) => setDeletionForm({ ...deletionForm, understood: e.target.checked })} /> I understand my personal data will be erased once Staff complete this request.</label>
+                <div className="button-row">
+                  <button type="submit" className="danger" disabled={busy === 'delete' || !deletionForm.understood || !deletionForm.currentPassword}>Send deletion request</button>
+                  <button type="button" className="secondary" onClick={() => setDeletionForm({ open: false, message: '', currentPassword: '', understood: false })}>Cancel</button>
+                </div>
+              </form>
+            )}
+          {user.role !== 'user' && <p className="muted small">Staff and Super Admin accounts need their role removed by a Super Admin before deletion.</p>}
+        </div>
+      </div>
+    </section>
+  );
+}
+
+function CorrectionForm({ record, requests, setMessage, onCreated }) {
+  const empty = { field: '', requestedValue: '', reason: '', documentType: '' };
+  const [form, setForm] = useState(empty);
+  const [file, setFile] = useState(null);
+  const [uploaded, setUploaded] = useState(null);
+  const [inputKey, setInputKey] = useState(0);
+  const [busy, setBusy] = useState(false);
+  const pendingFields = new Set(requests.filter((item) => item.requestType === 'correction' && ['pending', 'under_review'].includes(item.status)).map((item) => item.correction?.field));
+  const option = CORRECTION_FIELD_OPTIONS.find((item) => item.key === form.field);
+
+  async function submit(event) {
+    event.preventDefault();
+    setBusy(true);
+    try {
+      let documentId = null;
+      if (option?.document) {
+        // Reuse an upload from a failed attempt, so a retry does not upload the same file twice.
+        documentId = uploaded?.file === file ? uploaded.id : (await uploadDocument(file, form.documentType, 'correction')).id;
+        setUploaded({ file, id: documentId });
+      }
+      const result = await post('/corrections', { field: form.field, requestedValue: form.requestedValue, reason: form.reason, documentId });
+      setMessage(result.message);
+      setForm(empty);
+      setFile(null);
+      setUploaded(null);
+      setInputKey((key) => key + 1);
+      onCreated();
+    } catch (error) { setMessage(error.message); }
+    finally { setBusy(false); }
+  }
+
+  const ready = form.field && String(form.requestedValue).trim() && form.reason.trim() && (!option?.document || (file && form.documentType));
+  return (
+    <section className="card" id="correction-form">
+      <h2>Request a correction</h2>
+      <p className="muted">Your approved name, date of birth, ID, program, and years are locked. Ask Staff to change one here. Contact details you can edit yourself in your record.</p>
+      <form className="form" onSubmit={submit}>
+        <div className="form-row">
+          <label>Field to correct
+            <select value={form.field} onChange={(e) => setForm({ ...empty, field: e.target.value, reason: form.reason })}>
+              <option value="">Choose one</option>
+              {CORRECTION_FIELD_OPTIONS.map((item) => <option key={item.key} value={item.key} disabled={pendingFields.has(item.key)}>{item.label}{pendingFields.has(item.key) ? ' (correction pending)' : ''}</option>)}
+            </select>
+          </label>
+          {option && <div className="current-value"><span>Current value</span><strong>{displayValue(option.key, record?.[option.key])}</strong></div>}
+        </div>
+        {option && (
+          <>
+            <label>New value
+              {option.input === 'status' ? (
+                <select value={form.requestedValue} onChange={(e) => setForm({ ...form, requestedValue: e.target.value })}>
+                  <option value="">Choose one</option>
+                  <option value="graduating_student">Graduating student</option>
+                  <option value="alumnus">Alumnus</option>
+                </select>
+              ) : (
+                <input type={option.input === 'date' ? 'date' : option.input === 'year' ? 'number' : 'text'} value={form.requestedValue} onChange={(e) => setForm({ ...form, requestedValue: e.target.value })} min={option.input === 'year' ? 1940 : undefined} />
+              )}
+            </label>
+            <label>Reason<textarea value={form.reason} onChange={(e) => setForm({ ...form, reason: e.target.value })} maxLength={1000} placeholder="For example: a typo in my approved record, or a legal name change after marriage." /></label>
+            {option.document && (
+              <div className="inset">
+                <p className="muted small">A supporting document is required for a name or date-of-birth change (for example, a marriage certificate or court order). PDF, JPEG, or PNG, up to 5 MB.</p>
+                <div className="form-row">
+                  <label>Document type
+                    <select value={form.documentType} onChange={(e) => setForm({ ...form, documentType: e.target.value })}>
+                      <option value="">Choose one</option>
+                      {Object.entries(CORRECTION_DOCUMENT_TYPES).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+                    </select>
+                  </label>
+                  <label>File<input key={inputKey} type="file" accept="application/pdf,image/jpeg,image/png" onChange={(e) => { setFile(e.target.files?.[0] || null); setUploaded(null); }} /></label>
+                </div>
+              </div>
+            )}
+          </>
+        )}
+        <div className="button-row"><button type="submit" disabled={busy || !ready}>{busy ? 'Sending…' : 'Send correction request'}</button></div>
+      </form>
+    </section>
+  );
+}
+
+/* ---- staff: audit history and account request decisions */
+
+function humanize(action) {
+  return action.replace(/_/g, ' ').replace(/^./, (char) => char.toUpperCase());
+}
+
+function auditSummary(entry) {
+  const parts = Object.entries(entry.metadata || {})
+    .filter(([key]) => key !== 'subjectUserId')
+    .map(([key, value]) => `${key}: ${typeof value === 'object' ? JSON.stringify(value) : value}`);
+  if (entry.personal) parts.push(...Object.entries(entry.personal).map(([key, value]) => `${key}: ${value ?? '—'}`));
+  return parts.join(' · ');
+}
+
+function AuditEntries({ entries }) {
+  if (!entries.length) return <p className="empty">No audit entries.</p>;
+  return (
+    <ol className="audit-list">
+      {entries.map((entry) => (
+        <li key={entry.id}>
+          <div><strong>{humanize(entry.action)}</strong><small>{formatDate(entry.createdAt)} · {entry.actor}{entry.targetType ? ` · ${entry.targetType.replace(/_/g, ' ')}` : ''}</small></div>
+          {auditSummary(entry) && <p className="muted small">{auditSummary(entry)}</p>}
+        </li>
+      ))}
+    </ol>
+  );
+}
+
+function AuditHistory({ path, currentUser, setMessage }) {
+  const [entries, setEntries] = useState(null);
+  const allowed = currentUser.role === 'super_admin' || Boolean(currentUser.permissions?.auditView);
+  if (!allowed) return null;
+  return (
+    <div className="audit-box">
+      <div className="card-heading">
+        <h3>Audit history</h3>
+        <button type="button" className="secondary" onClick={() => (entries ? setEntries(null) : api(path).then((data) => setEntries(data.entries)).catch((error) => setMessage(error.message)))}>{entries ? 'Hide' : 'Show'}</button>
+      </div>
+      {entries && <AuditEntries entries={entries} />}
+    </div>
+  );
+}
+
+function AccountRequestDetail({ requestId, currentUser, onClose, onChanged, setMessage }) {
+  const [detail, setDetail] = useState(null);
+  const [reason, setReason] = useState('');
+  const [password, setPassword] = useState('');
+  const [busy, setBusy] = useState(false);
+  const load = useCallback(async () => {
+    try { setDetail(await api(`/staff/account-requests/${requestId}`)); }
+    catch (error) { setMessage(error.message); onClose(); }
+  }, [requestId]);
+  useEffect(() => { load(); }, [load]);
+
+  async function act(path, body, confirmText) {
+    if (confirmText && !window.confirm(confirmText)) return;
+    setBusy(true);
+    try { setMessage((await post(path, body)).message); setReason(''); setPassword(''); await load(); onChanged(); }
+    catch (error) { setMessage(error.message); await load(); }
+    finally { setBusy(false); }
+  }
+
+  if (!detail) return <section className="card"><p className="muted">Loading request…</p></section>;
+  const { request, user, record, events, documents, correction, blockers } = detail;
+  const open = ['pending', 'under_review'].includes(request.status);
+  const deleted = user.account_status === 'deactivated';
+  const base = `/staff/account-requests/${request.id}`;
+  return (
+    <section className="card">
+      <div className="card-heading">
+        <div>
+          <p className="eyebrow">{REQUEST_TYPE_LABELS[request.request_type].toUpperCase()} REQUEST</p>
+          <h2>{request.reference_number}</h2>
+          <p className="muted">{deleted ? 'Deleted user' : `${user.first_name} ${user.last_name} · ${user.email}`}</p>
+        </div>
+        <div className="button-row">
+          <Pill tone={statusTone(request.status)}>{REQUEST_STATUS_LABELS[request.status] || request.status}</Pill>
+          <button type="button" className="secondary" onClick={onClose}>Close</button>
+        </div>
+      </div>
+
+      <div className="detail-grid">
+        <div>
+          {request.request_type === 'correction' && correction && (
+            <>
+              <h3>Requested change</h3>
+              <div className="rows">
+                <div><span>Field</span><strong>{correction.fieldLabel}</strong></div>
+                <div><span>{open ? 'Current value' : 'Value before'}</span><strong>{displayValue(correction.field, open ? record?.[correction.field] : correction.oldValue)}</strong></div>
+                <div><span>Requested value</span><strong>{displayValue(correction.field, correction.requestedValue)}</strong></div>
+                <div><span>User's reason</span><strong>{correction.reason || '—'}</strong></div>
+              </div>
+              <h3>Supporting document</h3>
+              {documents.length ? <DocumentViewer documents={documents} canView={currentUser.role === 'super_admin' || Boolean(currentUser.permissions?.documentAccess)} setMessage={setMessage} /> : <p className="empty">{correction.hasDocument ? 'The document was deleted under the retention rule.' : 'No document attached (optional for this field).'}</p>}
+            </>
+          )}
+          {request.request_type === 'deletion' && (
+            <>
+              <h3>Account deletion</h3>
+              <p className="muted small">Completing this erases the name, record, contact details, documents (from storage at once), correction values, and free text, and logs the person out everywhere. Reference numbers, status history, and audit entries stay, shown as "Deleted user". It cannot be undone. Decline instead if the institution must keep the records.</p>
+              <div className="rows"><div><span>Message from user</span><strong>{request.user_message || '—'}</strong></div></div>
+              {open && blockers.length > 0 && <div className="info-box"><p><strong>Cannot complete yet:</strong></p><ul>{blockers.map((text) => <li key={text}>{text}</li>)}</ul></div>}
+            </>
+          )}
+          {request.request_type === 'data_copy' && (
+            <>
+              <h3>Copy of my data</h3>
+              <p className="muted small">Preparing the copy takes a snapshot of the account, record, consents, requests with their timelines, and the document list (not the files). The user downloads it from My Requests for a limited time. Staff names and internal notes are not included.</p>
+            </>
+          )}
+        </div>
+        <div>
+          <h3>Timeline</h3>
+          <ol className="timeline-list">
+            {events.map((event, index) => <li key={index}><strong>{REQUEST_STATUS_LABELS[event.to_status] || event.to_status}</strong><small>{formatDate(event.created_at)} · {event.actor || 'System'}{event.reason ? ` · ${event.reason}` : ''}</small></li>)}
+          </ol>
+          {request.staff_reason && !open && <p className="muted small">Reason given: {request.staff_reason}</p>}
+        </div>
+      </div>
+
+      {open && (
+        <div className="actions">
+          {request.request_type === 'correction' && (
+            <>
+              <label>Reason (required to decline; shown to the user)<textarea value={reason} onChange={(e) => setReason(e.target.value)} /></label>
+              <div className="button-row">
+                <button type="button" disabled={busy} onClick={() => act(`${base}/correction`, { decision: 'applied', reason })}>Apply correction</button>
+                <button type="button" className="danger" disabled={busy || !reason.trim()} onClick={() => act(`${base}/correction`, { decision: 'declined', reason })}>Decline</button>
+              </div>
+            </>
+          )}
+          {request.request_type === 'deletion' && (
+            <>
+              <label>Reason (required to decline; shown to the user)<textarea value={reason} onChange={(e) => setReason(e.target.value)} /></label>
+              <label>Your password (required to complete a deletion)<input type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="current-password" /></label>
+              <div className="button-row">
+                <button type="button" className="danger" disabled={busy || !password || blockers.length > 0} onClick={() => act(`${base}/deletion`, { decision: 'completed', currentPassword: password }, `Delete this account now? Personal data and documents are erased and this cannot be undone.`)}>Complete deletion</button>
+                <button type="button" className="secondary" disabled={busy || !reason.trim()} onClick={() => act(`${base}/deletion`, { decision: 'declined', reason })}>Decline</button>
+              </div>
+            </>
+          )}
+          {request.request_type === 'data_copy' && (
+            <div className="button-row"><button type="button" disabled={busy || deleted} onClick={() => act(`${base}/data-copy`, {})}>Prepare copy</button></div>
+          )}
+        </div>
+      )}
+      <AuditHistory path={`/staff/audit/requests/account_request/${request.id}`} currentUser={currentUser} setMessage={setMessage} />
+    </section>
+  );
+}
+
+/* ---- Super Admin: system-wide audit log and system settings */
+
+function AuditLogPanel({ setMessage }) {
+  const [filters, setFilters] = useState({ action: '', targetType: '', from: '', to: '' });
+  const [data, setData] = useState({ entries: [], actions: [], nextBefore: null });
+  const query = (extra = {}) => new URLSearchParams(Object.entries({ ...filters, ...extra }).filter(([, value]) => value)).toString();
+  const load = useCallback(async () => {
+    try { setData(await api(`/admin/audit?${query()}`)); } catch (error) { setMessage(error.message); }
+  }, [filters]);
+  useEffect(() => { load(); }, [load]);
+  async function more() {
+    try { const next = await api(`/admin/audit?${query({ before: data.nextBefore })}`); setData({ ...next, entries: [...data.entries, ...next.entries] }); }
+    catch (error) { setMessage(error.message); }
+  }
+  return (
+    <section className="card">
+      <div className="card-heading">
+        <div><h2>System-wide audit log</h2><p className="muted">Every important action, newest first. Entries cannot be edited or deleted, and there is no export.</p></div>
+        <button type="button" className="secondary" onClick={load}>Refresh</button>
+      </div>
+      <div className="form-row filters">
+        <label>Action
+          <select value={filters.action} onChange={(e) => setFilters({ ...filters, action: e.target.value })}>
+            <option value="">All actions</option>
+            {data.actions.map((action) => <option key={action} value={action}>{humanize(action)}</option>)}
+          </select>
+        </label>
+        <label>Target
+          <select value={filters.targetType} onChange={(e) => setFilters({ ...filters, targetType: e.target.value })}>
+            <option value="">Any</option>
+            {['user', 'account_request', 'file_request', 'supporting_document', 'announcement', 'closure_day', 'settings'].map((type) => <option key={type} value={type}>{type.replace(/_/g, ' ')}</option>)}
+          </select>
+        </label>
+        <label>From<input type="date" value={filters.from} onChange={(e) => setFilters({ ...filters, from: e.target.value })} /></label>
+        <label>To<input type="date" value={filters.to} onChange={(e) => setFilters({ ...filters, to: e.target.value })} /></label>
+      </div>
+      <AuditEntries entries={data.entries} />
+      {data.nextBefore && <div className="button-row"><button type="button" className="secondary" onClick={more}>Load older entries</button></div>}
+    </section>
+  );
+}
+
+function RetentionTool({ setMessage }) {
+  const [days, setDays] = useState('');
+  const [busy, setBusy] = useState(false);
+  async function run() {
+    setBusy(true);
+    try { setMessage((await post('/admin/jobs/retention', days === '' ? {} : { retentionDays: Number(days) })).message); }
+    catch (error) { setMessage(error.message); }
+    finally { setBusy(false); }
+  }
+  return (
+    <div className="inset">
+      <h3>Retention job</h3>
+      <p className="muted small">Runs with the daily job: deletes supporting documents once the retention period after a final decision has passed, unsent correction uploads after a day, and expired data copies. For testing only, a shorter retention can be given (refused in production).</p>
+      <div className="form-row">
+        <label>Test retention in days (optional)<input type="number" min="0" value={days} onChange={(e) => setDays(e.target.value)} /></label>
+      </div>
+      <div className="button-row"><button type="button" className="secondary" disabled={busy} onClick={run}>Run retention job now</button></div>
+    </div>
+  );
+}
+
+function SystemSettingsPanel({ setMessage }) {
+  const [form, setForm] = useState(null);
+  const [rules, setRules] = useState({});
+  const [password, setPassword] = useState('');
+  const [busy, setBusy] = useState(false);
+  const load = useCallback(() => api('/admin/settings').then((data) => { setForm(data.settings); setRules(data.rules); }).catch((error) => setMessage(error.message)), [setMessage]);
+  useEffect(() => { load(); }, [load]);
+  if (!form) return <section className="card"><p className="muted">Loading settings…</p></section>;
+
+  const toggleDay = (day) => {
+    const days = form.officeHours.days.includes(day) ? form.officeHours.days.filter((item) => item !== day) : [...form.officeHours.days, day].sort();
+    setForm({ ...form, officeHours: { ...form.officeHours, days } });
+  };
+  const numberField = (key, rule, label, hint) => (
+    <label>{label}<input type="number" min={rule?.min} max={rule?.max} value={form[key]} onChange={(e) => setForm({ ...form, [key]: e.target.value === '' ? '' : Number(e.target.value) })} /><small className="muted">{hint}</small></label>
+  );
+  async function save(event) {
+    event.preventDefault();
+    setBusy(true);
+    try {
+      const result = await api('/admin/settings', { method: 'PUT', body: JSON.stringify({ ...form, currentPassword: password }) });
+      setMessage(result.message);
+      setForm(result.settings);
+      setPassword('');
+    } catch (error) { setMessage(error.message); }
+    finally { setBusy(false); }
+  }
+  return (
+    <section className="card">
+      <h2>System settings</h2>
+      <p className="muted">Changes apply immediately and are written to the audit log. Times are in {form.timeZone}.</p>
+      <form className="form" onSubmit={save}>
+        <fieldset className="day-picker">
+          <legend>Office days</legend>
+          {WEEKDAY_SHORT.map((label, day) => <label key={day} className="check small"><input type="checkbox" checked={form.officeHours.days.includes(day)} onChange={() => toggleDay(day)} /> {label}</label>)}
+        </fieldset>
+        <div className="form-row">
+          <label>Opens<input type="time" value={form.officeHours.open} onChange={(e) => setForm({ ...form, officeHours: { ...form.officeHours, open: e.target.value } })} /></label>
+          <label>Closes<input type="time" value={form.officeHours.close} onChange={(e) => setForm({ ...form, officeHours: { ...form.officeHours, close: e.target.value } })} /></label>
+        </div>
+        <div className="form-row">
+          {numberField('pickupWindowDays', rules.pickup_window_days, 'Pickup window (days)', 'After the Pickup Date, then Not Collected.')}
+          {numberField('archiveAfterDays', rules.archive_after_days, 'Archive after (days)', 'In a final status.')}
+        </div>
+        <div className="form-row">
+          {numberField('documentRetentionDays', rules.document_retention_days, 'Document retention (days)', 'After a final decision. Confirmed default: 90.')}
+          {numberField('dataCopyDays', rules.data_copy_days, 'Data copy available (days)', 'How long a user can download their copy.')}
+        </div>
+        <label>Your password<input type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="current-password" /></label>
+        <div className="button-row"><button type="submit" disabled={busy || !password}>Save settings</button><button type="button" className="secondary" onClick={load}>Reset</button></div>
+      </form>
+      <RetentionTool setMessage={setMessage} />
+    </section>
+  );
+}
+
 /* ------------------------------------------------------------------ dashboards */
 
 function StaffArea({ user, setMessage }) {
@@ -1876,6 +2413,8 @@ function StaffArea({ user, setMessage }) {
     canAnnouncements && { key: 'announcements', label: 'Announcements' },
     canClosureDays && { key: 'closures', label: 'Closure Days' },
     user.role === 'super_admin' && { key: 'staff', label: 'Staff Accounts' },
+    user.role === 'super_admin' && { key: 'audit', label: 'Audit Log' },
+    user.role === 'super_admin' && { key: 'settings', label: 'System Settings' },
     { key: 'mine', label: 'My Record' }
   ].filter(Boolean);
   const [tab, setTab] = useState(tabs[0].key);
@@ -1892,6 +2431,8 @@ function StaffArea({ user, setMessage }) {
       {tab === 'closures' && <ClosureDaysPanel currentUser={user} setMessage={setMessage} />}
       {tab === 'lookup' && <RecordLookupPanel currentUser={user} setMessage={setMessage} />}
       {tab === 'staff' && <StaffAccountsPanel currentUser={user} setMessage={setMessage} />}
+      {tab === 'audit' && <AuditLogPanel setMessage={setMessage} />}
+      {tab === 'settings' && <SystemSettingsPanel setMessage={setMessage} />}
       {tab === 'mine' && <UserArea user={user} setMessage={setMessage} />}
     </>
   );
@@ -1941,6 +2482,7 @@ function App() {
   if (checking) return <main className="shell"><p className="muted">Loading Scholars Records…</p></main>;
   if (window.location.pathname === '/verify-email') return <main className="shell"><VerifyPage onAuth={onAuth} /></main>;
   if (window.location.pathname === '/reset-password') return <main className="shell"><ResetPasswordPage /></main>;
+  if (window.location.pathname === '/confirm-email') return <main className="shell"><ConfirmEmailPage /></main>;
 
   const eyebrow = !user ? 'LOCAL PROTOTYPE' : user.role === 'super_admin' ? 'SUPER ADMIN DASHBOARD' : user.role === 'staff' ? 'STAFF DASHBOARD' : 'USER DASHBOARD';
 

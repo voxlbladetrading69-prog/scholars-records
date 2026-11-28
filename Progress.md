@@ -93,12 +93,13 @@ Run these in Supabase SQL Editor, in order:
 5. `app/db/migrations/005_record_draft_nullable.sql` — executed November 28. The live `user_records` table still had NOT NULL on required fields from an earlier version of 003, so saving a partial draft returned a 500.
 6. `app/db/migrations/006_phase3_file_requests.sql` — executed November 28. File requests, their events, and the `app_settings` table.
 7. `app/db/migrations/007_phase4_announcements_closures.sql` — executed November 28. `announcements` and `office_closure_days`.
+8. `app/db/migrations/008_phase5_data_rights.sql` — executed November 28. Correction details, data exports, the `audit_personal_details` side table, document purpose, two new request statuses, and two new settings. It also moved 54 personal values (registration emails and Staff position titles) out of existing audit entries; see Phase 5 below.
 
 Migrations are additive. Future migrations continue with the next number.
 
 ## Current phase
 
-**Phases 2, 3 and 4 are complete. Next: Phase 5.**
+**Phases 2 to 5 are complete. Next: Phase 6 (testing and demo readiness).**
 
 ### Phase 2 — User record and verification: complete
 
@@ -226,6 +227,62 @@ Closure days:
 - Announcements and closure days: 58/58 API checks pass (permissions, validation, publish/unpublish/pin/archive, user feed ordering, closure views, cancel with reason, Pickup Date blocking, affected-pickup flags, audit coverage).
 - Earlier suites rerun with no regressions: 28/28 user flow, 64/64 Staff flow, 63/63 file requests.
 - Browser: User side checked with a synthetic account (announcements feed, closure list and calendar, Pickup Dates marked on the calendar, phone width with no horizontal scroll). The Staff Announcements and Closure Days tabs build but have not been clicked through while logged in as Staff.
+
+## Phase 5 — Data rights and account maintenance: implemented and tested (November 28)
+
+Migration `008_phase5_data_rights.sql` (executed November 28).
+
+- **Correction requests** (Account Requests). Approved users ask Staff to change a locked field: name fields, date of birth, ID, status, program, years. A document is required for name and date-of-birth changes. There is one pending correction per field. Staff apply (the record updates) or decline with a reason the user sees.
+- **Email change.** Needs the password. The link goes to the new address; the old address stays the login until the link is used. A new request or a cancel makes the earlier link stop working. Once confirmed, a notice goes to the old address.
+- **Password change** in Account settings. Other devices are logged out; the current session stays.
+- **Copy of my data.** A user requests it, Staff prepare it, and the user downloads it from My Requests.
+- **Account deletion as anonymization** (Final Draft, Section 9.3). It is blocked while the account has a Staff role or an open file request.
+  - Erased: name, record, contact details, correction values, free text, sessions and tokens, data copies, and personal audit details. Documents are deleted from storage at once.
+  - Kept: the account row (renamed "Deleted user", deactivated, placeholder email), reference numbers, history, and audit entries.
+  - Announcements by a deleted Staff member stay published as "Former staff".
+  - The same email can register again as a new account.
+- **Daily job, retention part.** It runs after the file-request job and deletes:
+  - supporting documents once the retention period (90 days) after their request's final decision has passed;
+  - correction uploads never sent with a request, after 24 hours;
+  - expired data copies.
+- **Audit history.** With `audit_view`, Staff can see the history of one record (user lookup) or one request. Viewing it is itself logged, and your own history is excluded.
+- **System-wide audit log** (Super Admin): filters for action, target, and date; 50 entries per page; no export.
+- **System Settings** (Super Admin, password required): office days and hours, pickup window, archive days, document retention, and data copy availability. Every change is audited with old and new values. It also has a button to run the retention job.
+
+### Phase 5 decisions (November 28)
+
+Chosen by the user:
+- **Personal values in the audit trail go in a side table.** `audit_logs` stays append-only and holds no personal data. Emails, old/new corrected values, and position titles go in `audit_personal_details`, which deletion erases.
+  - Registration emails and position titles already written into audit entries were moved there by migration 008.
+  - To do that, the append-only trigger was switched off for that one UPDATE inside the migration and switched straight back on (confirmed on afterwards).
+- **The data copy is a JSON file, downloadable for 7 days.** It is a snapshot taken when Staff complete the request. Staff names, internal notes, and document files are left out. The 7 days is a setting.
+
+Defaults chosen (the spec did not settle these):
+- Password re-entry is required to request deletion, to complete a deletion (Staff), to change email, and to save settings.
+- A document is needed for any name field (first, middle, last, suffix, former/maiden) and date of birth.
+- The correction's "old value" is taken when Staff apply it, not when the user asked.
+- On deletion, the person's other open account requests are cancelled ("Account deleted").
+  - File request free text is cleared.
+  - In simulated mode, their Dev Outbox entries are removed.
+  - Their consent record row (version and date only) stays.
+- Resubmitting after a rejection carries the user's remaining verification documents over to the new request.
+- Sharing and privacy preferences are not built. The spec names the feature but not what it contains, so the tile still says "Coming soon".
+
+Open question:
+- A name correction updates the record but not the sign-up name in the profile. Staff lists and the greeting still show the sign-up name. Should an applied name correction also update it?
+
+### Phase 5 test results (November 28)
+
+- Data rights and maintenance: 113/113 API checks pass, covering the plan's "done when" scenario.
+  - Each request type runs end to end: correction applied and declined, email change, data copy with download and expiry, deletion declined and then completed.
+  - The deleted test account leaves no personal data. Every public table was scanned for a unique marker in its name, address, file names and free text, and for its email and student ID. Storage was listed, and the Dev Outbox was checked.
+  - Also covered: the former-Staff case, document retention and unsent uploads, audit views, and settings.
+- Earlier suites rerun: 28/28 user flow, 64/64 Staff flow, 63/63 file requests.
+  - Phase 4 ran 57/58. The one failure is a count of affected pickups (2 instead of 1). Ready-for-Pickup requests left over from the earlier Phase 4 run on the same day fall on the same test dates. It is test-data overlap, not a regression.
+- Browser:
+  - User side checked with a synthetic account: Correction tile open, correction form with the document section, My Requests details, Account settings and Your data, no horizontal scroll at phone width.
+  - Staff Account Requests checked with a synthetic Staff account: type filters, "Deleted user" rows, correction detail with its document.
+  - The Super Admin Audit Log and System Settings screens build, but have not been clicked through while logged in as a Super Admin.
 
 ## Review fixes (November 28)
 
