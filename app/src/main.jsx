@@ -1,51 +1,1067 @@
-﻿import React, { useEffect, useMemo, useState } from 'react';
+﻿import React, { useCallback, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import './styles.css';
 
 const API = 'http://127.0.0.1:4000/api';
-const permissions = ['accountRequests', 'documentAccess', 'recordLookup', 'recordEdit', 'fileRequests', 'announcements', 'closureDays', 'auditView'];
+
+const PERMISSIONS = [
+  { key: 'accountRequests', label: 'Account Requests' },
+  { key: 'documentAccess', label: 'Supporting documents', requires: 'Account Requests or Record lookup' },
+  { key: 'recordLookup', label: 'Record lookup' },
+  { key: 'recordEdit', label: 'Record editing', requires: 'Record lookup' },
+  { key: 'fileRequests', label: 'File Requests' },
+  { key: 'announcements', label: 'Announcements' },
+  { key: 'closureDays', label: 'Closure days' },
+  { key: 'auditView', label: 'Audit history' }
+];
+const DEFAULT_PERMISSIONS = { accountRequests: true, documentAccess: false, recordLookup: true, recordEdit: false, fileRequests: true, announcements: false, closureDays: false, auditView: false };
+
+const RECORD_STATUS_LABELS = {
+  not_started: 'Not started', draft: 'Draft', submitted: 'Submitted', under_review: 'Under review',
+  needs_correction: 'Needs correction', approved: 'Approved', rejected: 'Rejected'
+};
+const REQUEST_STATUS_LABELS = {
+  pending: 'Pending', under_review: 'Under review', needs_correction: 'Needs correction',
+  approved: 'Approved', rejected: 'Rejected', cancelled: 'Cancelled', completed: 'Completed'
+};
+const METHOD_LABELS = {
+  supporting_document: 'Supporting document',
+  registrar_record_match: 'Registrar record match (no document)',
+  in_person: 'In-person verification'
+};
+const ROLE_LABELS = { user: 'User', staff: 'Staff', super_admin: 'Super Admin' };
 
 async function api(path, options = {}) {
-  const response = await fetch(`${API}${path}`, { credentials: 'include', headers: { 'Content-Type': 'application/json', ...(options.headers || {}) }, ...options });
+  const response = await fetch(`${API}${path}`, {
+    credentials: 'include',
+    ...options,
+    headers: { 'Content-Type': 'application/json', ...(options.headers || {}) }
+  });
   const data = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(data.error || 'Request failed.');
+  if (!response.ok) {
+    const error = new Error(data.error || 'Request failed.');
+    error.code = data.code;
+    error.status = response.status;
+    throw error;
+  }
   return data;
 }
 
-function Pill({ children, tone = 'ok' }) { return <span className={`pill pill-${tone}`}>{children}</span>; }
+const post = (path, body) => api(path, { method: 'POST', body: JSON.stringify(body || {}) });
+
+function formatDate(value) {
+  if (!value) return '';
+  return new Date(value).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+}
+
+function Pill({ children, tone = 'ok' }) {
+  return <span className={`pill pill-${tone}`}>{children}</span>;
+}
+
+function statusTone(status) {
+  if (['approved', 'completed'].includes(status)) return 'ok';
+  if (['needs_correction', 'rejected'].includes(status)) return 'bad';
+  if (['not_started', 'draft', 'cancelled'].includes(status)) return 'neutral';
+  return 'warn';
+}
+
+/* ------------------------------------------------------------------ public pages */
+
+function DevOutbox() {
+  const [entries, setEntries] = useState(null);
+  const load = useCallback(() => {
+    api('/phase0/dev-outbox').then((data) => setEntries(data.entries.slice(0, 5))).catch(() => setEntries(null));
+  }, []);
+  useEffect(() => { load(); }, [load]);
+  if (!entries) return null;
+  return (
+    <section className="card">
+      <div className="card-heading">
+        <div>
+          <h2>Dev Outbox</h2>
+          <p className="muted">Simulated email mode: no real emails are sent. Codes are always 123456.</p>
+        </div>
+        <button type="button" className="secondary" onClick={load}>Refresh</button>
+      </div>
+      {entries.length === 0 ? <p className="empty">No simulated emails yet.</p> : (
+        <ul className="list">
+          {entries.map((entry) => (
+            <li key={entry.id} className="list-row">
+              <span><strong>{entry.type.replace('_', ' ')}</strong><small>{entry.to} · {formatDate(entry.createdAt)}</small></span>
+              <a href={entry.link}>Open link</a>
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
+  );
+}
 
 function AuthCard({ onAuth, setMessage }) {
   const [mode, setMode] = useState('login');
   const [form, setForm] = useState({ email: '', password: '', firstName: '', lastName: '', consentAccepted: false });
   const [busy, setBusy] = useState(false);
-  const [resetEmail, setResetEmail] = useState('');
+  const [needsVerification, setNeedsVerification] = useState(false);
   const update = (key) => (event) => setForm({ ...form, [key]: event.target.type === 'checkbox' ? event.target.checked : event.target.value });
-  async function submit(event) { event.preventDefault(); setBusy(true); setMessage(''); try { const data = await api(mode === 'login' ? '/auth/login' : '/auth/register', { method: 'POST', body: JSON.stringify(mode === 'login' ? { email: form.email, password: form.password } : form) }); onAuth(data.user); setMessage(data.message || 'Welcome to Scholars Records.'); } catch (error) { setMessage(error.message); } finally { setBusy(false); } }
-  async function forgot(event) { event.preventDefault(); try { const data = await api('/auth/forgot-password', { method: 'POST', body: JSON.stringify({ email: resetEmail }) }); setMessage(data.message); setMode('login'); } catch (error) { setMessage(error.message); } }
-  if (mode === 'forgot') return <section className="auth-card card"><p className="eyebrow">ACCOUNT RECOVERY</p><h2>Reset your password</h2><p className="muted">In simulated mode, the reset link will appear in the Dev Outbox.</p><form onSubmit={forgot} className="form"><label>Email<input type="email" required value={resetEmail} onChange={(e) => setResetEmail(e.target.value)} /></label><button>Send reset link</button></form><button className="link-button" onClick={() => setMode('login')}>Back to login</button></section>;
-  return <section className="auth-card card"><p className="eyebrow">UNIFIED ACCESS</p><h2>{mode === 'login' ? 'Welcome back' : 'Create your account'}</h2><p className="muted">One account for Users, Staff, and Super Admins. Public registration always starts as a User account.</p><form onSubmit={submit} className="form">{mode === 'register' && <div className="form-row"><label>First name<input required value={form.firstName} onChange={update('firstName')} /></label><label>Last name<input required value={form.lastName} onChange={update('lastName')} /></label></div>}<label>Email<input type="email" required value={form.email} onChange={update('email')} /></label><label>Password<input type="password" minLength="12" required value={form.password} onChange={update('password')} /><small>Minimum 12 characters.</small></label>{mode === 'register' && <label className="check"><input type="checkbox" required checked={form.consentAccepted} onChange={update('consentAccepted')} /> I agree to the privacy notice and terms.</label>}<button disabled={busy}>{busy ? 'Workingâ€¦' : mode === 'login' ? 'Log in' : 'Create User account'}</button></form><div className="auth-links">{mode === 'login' && <button className="link-button" onClick={() => setMode('forgot')}>Forgot password?</button>}<button className="link-button" onClick={() => setMode(mode === 'login' ? 'register' : 'login')}>{mode === 'login' ? 'Create an account' : 'Already have an account? Log in'}</button></div></section>;
+
+  async function submit(event) {
+    event.preventDefault();
+    setBusy(true);
+    setNeedsVerification(false);
+    try {
+      if (mode === 'login') {
+        const data = await post('/auth/login', { email: form.email, password: form.password });
+        onAuth(data.user);
+        setMessage('Welcome to Scholars Records.');
+      } else if (mode === 'register') {
+        const data = await post('/auth/register', form);
+        // Registration never logs the person in: the email must be verified first.
+        setMessage(data.message);
+        setMode('login');
+        setForm({ ...form, password: '' });
+      } else {
+        const data = await post('/auth/forgot-password', { email: form.email });
+        setMessage(data.message);
+        setMode('login');
+      }
+    } catch (error) {
+      if (error.code === 'EMAIL_NOT_VERIFIED') setNeedsVerification(true);
+      setMessage(error.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function resend() {
+    try { setMessage((await post('/auth/resend-verification', { email: form.email })).message); }
+    catch (error) { setMessage(error.message); }
+  }
+
+  const titles = { login: 'Welcome back', register: 'Create your account', forgot: 'Reset your password' };
+  const buttons = { login: 'Log in', register: 'Create User account', forgot: 'Send reset link' };
+
+  return (
+    <section className="auth-card card">
+      <p className="eyebrow">{mode === 'forgot' ? 'ACCOUNT RECOVERY' : 'UNIFIED ACCESS'}</p>
+      <h2>{titles[mode]}</h2>
+      <p className="muted">
+        {mode === 'forgot'
+          ? 'In simulated mode, the reset link appears in the Dev Outbox.'
+          : 'One account for Users, Staff, and Super Admins. Public registration always starts as a User account.'}
+      </p>
+      <form onSubmit={submit} className="form">
+        {mode === 'register' && (
+          <div className="form-row">
+            <label>First name<input required value={form.firstName} onChange={update('firstName')} /></label>
+            <label>Last name<input required value={form.lastName} onChange={update('lastName')} /></label>
+          </div>
+        )}
+        <label>Email<input type="email" required value={form.email} onChange={update('email')} /></label>
+        {mode !== 'forgot' && (
+          <label>Password
+            <input type="password" minLength={mode === 'register' ? 12 : undefined} required value={form.password} onChange={update('password')} />
+            {mode === 'register' && <small>Minimum 12 characters.</small>}
+          </label>
+        )}
+        {mode === 'register' && (
+          <label className="check"><input type="checkbox" required checked={form.consentAccepted} onChange={update('consentAccepted')} /> I agree to the privacy notice and terms.</label>
+        )}
+        <button disabled={busy}>{busy ? 'Working…' : buttons[mode]}</button>
+      </form>
+      {needsVerification && <button type="button" className="link-button" onClick={resend}>Send a new verification link</button>}
+      <div className="auth-links">
+        {mode === 'login' && <button type="button" className="link-button" onClick={() => setMode('forgot')}>Forgot password?</button>}
+        {mode === 'login'
+          ? <button type="button" className="link-button" onClick={() => setMode('register')}>Create an account</button>
+          : <button type="button" className="link-button" onClick={() => setMode('login')}>Back to login</button>}
+      </div>
+    </section>
+  );
 }
 
-function VerifyPage({ setMessage, onAuth }) { const [status, setStatus] = useState('Verifyingâ€¦'); useEffect(() => { const token = new URLSearchParams(location.search).get('token'); if (!token) return setStatus('No verification token was found.'); api('/auth/verify-email', { method: 'POST', body: JSON.stringify({ token }) }).then((data) => { setStatus(data.message); onAuth(data.user); }).catch((error) => { setStatus(error.message); setMessage(error.message); }); }, []); return <section className="card centered"><p className="eyebrow">EMAIL VERIFICATION</p><h2>{status}</h2><p className="muted">You may close this page after verification.</p></section>; }
+function VerifyPage({ onAuth }) {
+  const [status, setStatus] = useState('Verifying…');
+  useEffect(() => {
+    const token = new URLSearchParams(window.location.search).get('token');
+    if (!token) { setStatus('No verification token was found.'); return; }
+    post('/auth/verify-email', { token })
+      .then((data) => { setStatus(data.message); onAuth(data.user); })
+      .catch((error) => setStatus(error.message));
+  }, []);
+  return (
+    <section className="card centered">
+      <p className="eyebrow">EMAIL VERIFICATION</p>
+      <h2>{status}</h2>
+      <a className="link-button" href="/">Continue to Scholars Records</a>
+    </section>
+  );
+}
 
-function RecordWizard({ setMessage }) {
-  const empty = { firstName: '', middleName: '', lastName: '', nameSuffix: '', formerOrMaidenName: '', dateOfBirth: '', studentAlumniId: '', academicStatus: '', collegeDepartmentProgram: '', yearAdmitted: '', graduationYear: '', mobileNumber: '', currentAddress: '', alternateEmail: '', verificationMethod: 'registrar_record_match', userMessage: '' };
-  const [form, setForm] = useState(empty); const [status, setStatus] = useState('not_started'); const [request, setRequest] = useState(null); const [busy, setBusy] = useState(false);
+function ResetPasswordPage() {
+  const [password, setPassword] = useState('');
+  const [status, setStatus] = useState('');
+  const [done, setDone] = useState(false);
+  async function submit(event) {
+    event.preventDefault();
+    const token = new URLSearchParams(window.location.search).get('token');
+    try { setStatus((await post('/auth/reset-password', { token, password })).message); setDone(true); }
+    catch (error) { setStatus(error.message); }
+  }
+  return (
+    <section className="card auth-card">
+      <p className="eyebrow">ACCOUNT RECOVERY</p>
+      <h2>Choose a new password</h2>
+      {status && <p className="message">{status}</p>}
+      {!done && (
+        <form onSubmit={submit} className="form">
+          <label>New password<input type="password" minLength={12} required value={password} onChange={(e) => setPassword(e.target.value)} /><small>Minimum 12 characters.</small></label>
+          <button>Reset password</button>
+        </form>
+      )}
+      <a className="link-button" href="/">Back to login</a>
+    </section>
+  );
+}
+
+/* ------------------------------------------------------------------ user area */
+
+function ProgressBar({ status }) {
+  const steps = ['Email confirmed', 'Record complete', 'Under review', 'Approved'];
+  const reached = { not_started: 0, draft: 0, needs_correction: 1, rejected: 2, submitted: 1, under_review: 2, approved: 3 }[status] ?? 0;
+  return (
+    <div>
+      <div className="progress">
+        {steps.map((step, index) => <span key={step} className={index <= reached ? 'active' : ''}>{step}</span>)}
+      </div>
+      <p className="muted">Current status: <Pill tone={statusTone(status)}>{RECORD_STATUS_LABELS[status] || status}</Pill></p>
+    </div>
+  );
+}
+
+const EMPTY_RECORD = {
+  firstName: '', middleName: '', lastName: '', nameSuffix: '', formerOrMaidenName: '', dateOfBirth: '',
+  studentAlumniId: '', academicStatus: '', collegeDepartmentProgram: '', yearAdmitted: '', graduationYear: '',
+  mobileNumber: '', currentAddress: '', alternateEmail: '', verificationMethod: 'registrar_record_match', userMessage: ''
+};
+
+function RecordWizard({ state, reload, setMessage }) {
+  const [form, setForm] = useState(EMPTY_RECORD);
+  const [busy, setBusy] = useState(false);
+  const { recordStatus: status, record, resubmissionBlocked, resubmissionBlockReason, latestRequest } = state;
+
+  useEffect(() => {
+    if (!record) return;
+    setForm((current) => ({
+      ...current,
+      ...Object.fromEntries(Object.entries(record).filter(([key, value]) => key in current && value !== null).map(([key, value]) => [key, String(value)]))
+    }));
+  }, [record]);
+
   const update = (key) => (event) => setForm({ ...form, [key]: event.target.value });
-  useEffect(() => { Promise.all([api('/records/me'), api('/requests/me')]).then(([recordData, requestData]) => { setStatus(recordData.recordStatus); if (recordData.record) setForm((current) => ({ ...current, ...Object.fromEntries(Object.entries(recordData.record).filter(([key]) => key in current)) })); setRequest(requestData.requests.find((item) => item.request_type === 'verification') || null); }).catch((error) => setMessage(error.message)); }, []);
-  async function saveDraft() { setBusy(true); try { await api('/records/me', { method: 'PUT', body: JSON.stringify(form) }); setStatus('draft'); setMessage('Record draft saved.'); } catch (error) { setMessage(error.message); } finally { setBusy(false); } }
-  async function submit(event) { event.preventDefault(); setBusy(true); try { const data = await api('/records/me/submit', { method: 'POST', body: JSON.stringify(form) }); setStatus('submitted'); setRequest(data.request); setMessage(data.message); } catch (error) { setMessage(error.message); } finally { setBusy(false); } }
-  const locked = ['submitted', 'under_review', 'approved'].includes(status);
-  return <section className="card"><div className="card-heading"><div><h2>{status === 'approved' ? 'Record approved' : 'Complete your record'}</h2><p className="muted">Verification status: <strong>{status}</strong></p></div>{request && <Pill>{request.reference_number}</Pill>}</div>{request?.staff_reason && <p className="message">Staff feedback: {request.staff_reason}</p>}<form onSubmit={submit} className="form"><div className="form-row"><label>First name<input required={!locked} disabled={locked} value={form.firstName || ''} onChange={update('firstName')} /></label><label>Last name<input required={!locked} disabled={locked} value={form.lastName || ''} onChange={update('lastName')} /></label></div><div className="form-row"><label>Middle name<input disabled={locked} value={form.middleName || ''} onChange={update('middleName')} /></label><label>Name suffix<input disabled={locked} value={form.nameSuffix || ''} onChange={update('nameSuffix')} /></label></div><label>Former or maiden name<input disabled={locked} value={form.formerOrMaidenName || ''} onChange={update('formerOrMaidenName')} /></label><div className="form-row"><label>Date of birth<input type="date" required={!locked} disabled={locked} value={form.dateOfBirth || ''} onChange={update('dateOfBirth')} /></label><label>Student / alumni ID<input required={!locked} disabled={locked} value={form.studentAlumniId || ''} onChange={update('studentAlumniId')} /></label></div><div className="form-row"><label>Status<select required={!locked} disabled={locked} value={form.academicStatus || ''} onChange={update('academicStatus')}><option value="">Choose one</option><option value="graduating_student">Graduating student</option><option value="alumnus">Alumnus</option></select></label><label>Graduation year<input type="number" required={!locked} disabled={locked} value={form.graduationYear || ''} onChange={update('graduationYear')} /></label></div><label>College / department and program<input required={!locked} disabled={locked} value={form.collegeDepartmentProgram || ''} onChange={update('collegeDepartmentProgram')} /></label><div className="form-row"><label>Year admitted<input type="number" disabled={locked} value={form.yearAdmitted || ''} onChange={update('yearAdmitted')} /></label><label>Mobile number<input value={form.mobileNumber || ''} onChange={update('mobileNumber')} /></label></div><label>Current address<textarea value={form.currentAddress || ''} onChange={update('currentAddress')} /></label><label>Alternate email<input type="email" value={form.alternateEmail || ''} onChange={update('alternateEmail')} /></label>{!locked && <><label>Verification method<select value={form.verificationMethod} onChange={update('verificationMethod')}><option value="supporting_document">Supporting document</option><option value="registrar_record_match">Registrar record match — no document</option><option value="in_person">In-person verification</option></select></label><label>Message to Staff (optional)<textarea value={form.userMessage} onChange={update('userMessage')} /></label><div className="button-row"><button type="button" className="secondary" disabled={busy} onClick={saveDraft}>Save draft</button><button disabled={busy}>{busy ? 'Submitting…' : 'Submit for verification'}</button></div></>}</form></section>;
+  const underReview = ['submitted', 'under_review'].includes(status);
+  const approved = status === 'approved';
+  const identityLocked = underReview || approved;
+  const contactLocked = underReview;
+
+  async function saveDraft() {
+    setBusy(true);
+    try { setMessage((await api('/records/me', { method: 'PUT', body: JSON.stringify(form) })).message); await reload(); }
+    catch (error) { setMessage(error.message); }
+    finally { setBusy(false); }
+  }
+
+  async function submit(event) {
+    event.preventDefault();
+    setBusy(true);
+    try { setMessage((await post('/records/me/submit', form)).message); await reload(); }
+    catch (error) { setMessage(error.message); }
+    finally { setBusy(false); }
+  }
+
+  const field = (label, key, { type = 'text', required = false, locked = identityLocked } = {}) => (
+    <label>{label}{required && !locked && ' *'}
+      <input type={type} required={required && !locked} disabled={locked} value={form[key] || ''} onChange={update(key)} />
+    </label>
+  );
+
+  let heading = 'Complete your record';
+  if (approved) heading = 'Your record';
+  else if (underReview) heading = 'Record submitted';
+  else if (status === 'needs_correction') heading = 'Review Staff feedback';
+
+  return (
+    <section className="card">
+      <div className="card-heading">
+        <div>
+          <h2>{heading}</h2>
+          <p className="muted">
+            {approved && 'Your record is approved. You can update your contact details. Other changes need a correction request.'}
+            {underReview && 'Staff are reviewing your record. It cannot be edited until they finish.'}
+            {!identityLocked && 'Fields marked * are required. Save a draft at any time.'}
+          </p>
+        </div>
+        {latestRequest && <Pill tone="neutral">{latestRequest.referenceNumber}</Pill>}
+      </div>
+
+      {latestRequest?.staffReason && ['needs_correction', 'rejected', 'under_review'].includes(status) && (
+        <p className="message">Staff feedback: {latestRequest.staffReason}</p>
+      )}
+      {resubmissionBlocked && <p className="message message-bad">Resubmission is blocked: {resubmissionBlockReason}</p>}
+
+      <form onSubmit={submit} className="form">
+        <div className="form-row">{field('First name', 'firstName', { required: true })}{field('Last name', 'lastName', { required: true })}</div>
+        <div className="form-row">{field('Middle name', 'middleName')}{field('Name suffix', 'nameSuffix')}</div>
+        {field('Former or maiden name', 'formerOrMaidenName')}
+        <div className="form-row">{field('Date of birth', 'dateOfBirth', { type: 'date', required: true })}{field('Student / alumni ID', 'studentAlumniId', { required: true })}</div>
+        <div className="form-row">
+          <label>Status{!identityLocked && ' *'}
+            <select required={!identityLocked} disabled={identityLocked} value={form.academicStatus || ''} onChange={update('academicStatus')}>
+              <option value="">Choose one</option>
+              <option value="graduating_student">Graduating student</option>
+              <option value="alumnus">Alumnus</option>
+            </select>
+          </label>
+          {field('Graduation year (or expected)', 'graduationYear', { type: 'number', required: true })}
+        </div>
+        {field('College / department and program', 'collegeDepartmentProgram', { required: true })}
+        <div className="form-row">{field('Year admitted', 'yearAdmitted', { type: 'number' })}{field('Mobile number', 'mobileNumber', { locked: contactLocked })}</div>
+        <label>Current address<textarea disabled={contactLocked} value={form.currentAddress || ''} onChange={update('currentAddress')} /></label>
+        {field('Alternate email', 'alternateEmail', { type: 'email', locked: contactLocked })}
+
+        {!identityLocked && (
+          <>
+            <label>Verification method
+              <select value={form.verificationMethod} onChange={update('verificationMethod')}>
+                {Object.entries(METHOD_LABELS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+              </select>
+            </label>
+            {form.verificationMethod === 'supporting_document' && <DocumentsSection setMessage={setMessage} />}
+            {form.verificationMethod === 'in_person' && <p className="muted small">Visit the Registrar / Alumni Office with a valid ID after submitting. Check closure days before your visit.</p>}
+            <label>Message to Staff (optional)<textarea value={form.userMessage} onChange={update('userMessage')} /></label>
+            <div className="button-row">
+              <button type="button" className="secondary" disabled={busy} onClick={saveDraft}>Save draft</button>
+              <button disabled={busy || resubmissionBlocked}>{busy ? 'Submitting…' : status === 'needs_correction' ? 'Resubmit with corrections' : 'Submit for verification'}</button>
+            </div>
+          </>
+        )}
+        {approved && <div className="button-row"><button type="button" disabled={busy} onClick={saveDraft}>Save contact details</button></div>}
+      </form>
+    </section>
+  );
 }
-function UserDashboard({ user, onLogout, setMessage }) { return <><header className="topbar"><div><p className="eyebrow">USER DASHBOARD</p><h1>Welcome, {user.firstName || user.email}</h1><p className="subtitle">Your Scholars Records account is ready for the next verification step.</p></div><button className="secondary" onClick={onLogout}>Log out</button></header><section className="grid"><article className="card"><h2>Verification progress</h2><div className="progress"><span className="active">Email confirmed</span><span>Record complete</span><span>Under review</span><span>Approved</span></div><p className="muted">Phase 1 provides the account foundation. The record wizard arrives in Phase 2.</p></article><article className="card"><h2>Account</h2><div className="rows"><div><span>Email</span><strong>{user.email}</strong></div><div><span>Role</span><Pill>{user.role}</Pill></div><div><span>Status</span><Pill>{user.accountStatus}</Pill></div></div></article></section><section className="card"><h2>Privacy-first access</h2><p className="muted">There is no public alumni directory or user-to-user search. Your future record will be visible only to you and authorized institutional Staff.</p></section></>; }
 
-function StaffDashboard({ user, onLogout, setMessage, setUser }) { const [accounts, setAccounts] = useState([]); const [selected, setSelected] = useState(''); const [loading, setLoading] = useState(false); const [permissionState, setPermissionState] = useState({ accountRequests: true, recordLookup: true, fileRequests: true }); const load = async () => { setLoading(true); try { setAccounts((await api('/staff/accounts')).accounts); } catch (error) { setMessage(error.message); } finally { setLoading(false); } }; useEffect(() => { const refresh = () => api('/auth/me').then((data) => { if (!data.user) return onLogout(); setUser(data.user); if (data.user.role === 'super_admin') load(); }).catch(() => onLogout()); refresh(); const timer = setInterval(refresh, 5000); return () => clearInterval(timer); }, [user.role]); const candidates = useMemo(() => accounts.filter((account) => account.role === 'user' && account.accountStatus === 'active'), [accounts]); async function assign() { if (!selected) return; try { await api('/staff/assign', { method: 'POST', body: JSON.stringify({ userId: selected, permissions: permissionState }) }); setMessage('Staff role assigned. The account must log in again.'); await load(); } catch (error) { setMessage(error.message); } } async function remove(id) { try { await api('/staff/remove', { method: 'POST', body: JSON.stringify({ userId: id }) }); setMessage('Staff role removed.'); await load(); } catch (error) { setMessage(error.message); } } return <><header className="topbar"><div><p className="eyebrow">{user.role === 'super_admin' ? 'SUPER ADMIN DASHBOARD' : 'STAFF DASHBOARD'}</p><h1>Staff access</h1><p className="subtitle">Private institutional tools are protected by server-side permissions.</p></div><button className="secondary" onClick={onLogout}>Log out</button></header><section className="card"><div className="card-heading"><div><h2>Current account</h2><p className="muted">{user.email}</p></div><Pill>{user.role}</Pill></div><p className="muted">Your own User pages remain available through the same account.</p></section>{user.role === 'super_admin' ? <section className="card"><div className="card-heading"><div><h2>Staff Accounts</h2><p className="muted">Assign Staff to an existing active User account.</p></div><button onClick={load}>Refresh</button></div><div className="assign-box"><select value={selected} onChange={(e) => setSelected(e.target.value)}><option value="">Choose an active User</option>{candidates.map((account) => <option key={account.id} value={account.id}>{account.firstName || 'User'} {account.lastName || ''} â€” {account.email}</option>)}</select><button onClick={assign} disabled={!selected}>Assign Staff role</button></div><div className="permission-grid">{permissions.map((permission) => <label className="check" key={permission}><input type="checkbox" checked={Boolean(permissionState[permission])} onChange={(e) => setPermissionState({ ...permissionState, [permission]: e.target.checked })} /> {permission}</label>)}</div><div className="account-list">{accounts.filter((account) => account.role !== 'user').map((account) => <div className="account-row" key={account.id}><span><strong>{account.email}</strong><small>{account.role} Â· {account.accountStatus}</small></span>{account.role === 'staff' && <button className="danger" onClick={() => remove(account.id)}>Remove Staff</button>}</div>)}</div></section> : <section className="card"><h2>Staff tools</h2><p className="muted">Your enabled tools will appear here as later phases are implemented.</p><div className="permission-grid">{permissions.filter((permission) => user.permissions?.[permission]).map((permission) => <Pill key={permission}>{permission}</Pill>)}</div></section>}</>; }
+function formatBytes(bytes) {
+  return bytes > 1024 * 1024 ? `${(bytes / 1024 / 1024).toFixed(1)} MB` : `${Math.max(1, Math.round(bytes / 1024))} KB`;
+}
 
-function App() { const [user, setUser] = useState(null); const [message, setMessage] = useState(''); const [checking, setChecking] = useState(true); useEffect(() => { api('/auth/me').then((data) => setUser(data.user)).catch(() => {}).finally(() => setChecking(false)); }, []); useEffect(() => { if (!message) return undefined; const timer = setTimeout(() => setMessage(''), 5000); return () => clearTimeout(timer); }, [message]); async function logout() { await api('/auth/logout', { method: 'POST' }).catch(() => {}); setUser(null); setMessage('You are logged out.'); } if (checking) return <main className="shell"><p className="muted">Loading Scholars Recordsâ€¦</p></main>; if (location.pathname === '/verify-email') return <main className="shell"><VerifyPage setMessage={setMessage} onAuth={setUser} /></main>; return <main className="shell">{message && <p className="message">{message}</p>}{!user ? <><header className="topbar"><div><p className="eyebrow">PHASE 1 Â· ACCOUNTS AND ROLES</p><h1>Scholars Records</h1><p className="subtitle">A secure, privacy-first records and verification portal.</p></div><Pill>Local prototype</Pill></header><AuthCard onAuth={setUser} setMessage={setMessage} /></> : user.role === 'user' ? <><UserDashboard user={user} onLogout={logout} setMessage={setMessage} /><RecordWizard setMessage={setMessage} /></> : <StaffDashboard user={user} onLogout={logout} setMessage={setMessage} setUser={setUser} />}</main>; }
+function DocumentsSection({ setMessage }) {
+  const [data, setData] = useState(null);
+  const [documentType, setDocumentType] = useState('');
+  const [file, setFile] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [inputKey, setInputKey] = useState(0);
+
+  const load = useCallback(() => api('/records/me/documents').then(setData).catch((error) => setMessage(error.message)), [setMessage]);
+  useEffect(() => { load(); }, [load]);
+
+  async function upload() {
+    if (!file || !documentType) return;
+    if (file.size > data.maxBytes) { setMessage('The file is too large. The limit is 5 MB.'); return; }
+    setBusy(true);
+    try {
+      const response = await fetch(`${API}/records/me/documents`, {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': file.type, 'X-Document-Type': documentType, 'X-Filename': encodeURIComponent(file.name) },
+        body: file
+      });
+      const result = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(result.error || 'Upload failed.');
+      setMessage(result.message);
+      setFile(null);
+      setDocumentType('');
+      setInputKey((key) => key + 1);
+      await load();
+    } catch (error) { setMessage(error.message); }
+    finally { setBusy(false); }
+  }
+
+  async function remove(id) {
+    try { setMessage((await api(`/records/me/documents/${id}`, { method: 'DELETE' })).message); await load(); }
+    catch (error) { setMessage(error.message); }
+  }
+
+  if (!data) return <p className="muted small">Loading documents…</p>;
+  return (
+    <div className="inset">
+      <h3>Supporting Documents</h3>
+      <p className="muted small">This can be an ID document or any other document that proves your alumni or student status (for example, a school ID, alumni ID, diploma, or certificate of graduation). PDF, JPEG, or PNG, up to 5 MB. Files are stored privately and only authorized Staff can open them.</p>
+      {!data.storageConfigured && <p className="message message-bad">Document storage is not set up on the server yet.</p>}
+      {data.documents.length > 0 && (
+        <ul className="list">
+          {data.documents.map((doc) => (
+            <li key={doc.id} className="list-row">
+              <span><strong>{doc.documentTypeLabel}</strong><small>{doc.originalFilename} · {formatBytes(doc.byteSize)} · {formatDate(doc.uploadedAt)}</small></span>
+              <button type="button" className="secondary" onClick={() => remove(doc.id)}>Remove</button>
+            </li>
+          ))}
+        </ul>
+      )}
+      <div className="form-row">
+        <label>Document type
+          <select value={documentType} onChange={(e) => setDocumentType(e.target.value)}>
+            <option value="">Choose one</option>
+            {Object.entries(data.documentTypes).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+          </select>
+        </label>
+        <label>File<input key={inputKey} type="file" accept="application/pdf,image/jpeg,image/png" onChange={(e) => setFile(e.target.files?.[0] || null)} /></label>
+      </div>
+      <div className="button-row">
+        <button type="button" className="secondary" disabled={busy || !file || !documentType || !data.storageConfigured} onClick={upload}>{busy ? 'Uploading…' : 'Upload document'}</button>
+      </div>
+    </div>
+  );
+}
+
+function MyRequests({ requests }) {
+  const [open, setOpen] = useState(null);
+  return (
+    <section className="card">
+      <h2>My Requests</h2>
+      {requests.length === 0 ? <p className="empty">You have not made any requests yet.</p> : (
+        <ul className="list">
+          {requests.map((request) => (
+            <li key={request.id} className="request-item">
+              <button type="button" className="list-row as-button" onClick={() => setOpen(open === request.id ? null : request.id)}>
+                <span>
+                  <strong>{request.referenceNumber} · Verification</strong>
+                  <small>{METHOD_LABELS[request.verificationMethod] || ''} · Requested {formatDate(request.createdAt)}</small>
+                </span>
+                <Pill tone={statusTone(request.status)}>{REQUEST_STATUS_LABELS[request.status] || request.status}</Pill>
+              </button>
+              {open === request.id && (
+                <div className="timeline">
+                  {request.staffReason && <p className="message">Staff reason: {request.staffReason}</p>}
+                  <ol>
+                    {request.timeline.map((event, index) => (
+                      <li key={index}>
+                        <strong>{REQUEST_STATUS_LABELS[event.toStatus] || event.toStatus}</strong>
+                        <small>{formatDate(event.createdAt)}{event.reason ? ` · ${event.reason}` : ''}</small>
+                      </li>
+                    ))}
+                  </ol>
+                </div>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
+  );
+}
+
+function UserArea({ user, setMessage }) {
+  const [state, setState] = useState(null);
+  const reload = useCallback(async () => {
+    try {
+      const [recordData, requestData] = await Promise.all([api('/records/me'), api('/requests/me')]);
+      setState({ ...recordData, requests: requestData.requests, latestRequest: requestData.requests.find((item) => item.requestType === 'verification') || null });
+    } catch (error) { setMessage(error.message); }
+  }, [setMessage]);
+  useEffect(() => { reload(); }, [reload]);
+  if (!state) return <p className="muted">Loading your record…</p>;
+  return (
+    <>
+      <section className="grid">
+        <article className="card"><h2>Verification progress</h2><ProgressBar status={state.recordStatus} /></article>
+        <article className="card">
+          <h2>Account</h2>
+          <div className="rows">
+            <div><span>Email</span><strong>{user.email}</strong></div>
+            <div><span>Role</span><Pill>{ROLE_LABELS[user.role]}</Pill></div>
+            <div><span>Account status</span><Pill>{user.accountStatus}</Pill></div>
+          </div>
+        </article>
+      </section>
+      {state.recordStatus !== 'approved' && user.role === 'user' && (
+        <p className="notice">File requests and other features unlock once your record is approved.</p>
+      )}
+      <RecordWizard state={state} reload={reload} setMessage={setMessage} />
+      <MyRequests requests={state.requests} />
+    </>
+  );
+}
+
+/* ------------------------------------------------------------------ staff: account requests */
+
+const STAFF_VIEWS = [
+  { key: 'open', label: 'To review' },
+  { key: 'waiting', label: 'Waiting on user' },
+  { key: 'decided', label: 'Decided' }
+];
+
+function recordRows(record) {
+  if (!record) return [];
+  return [
+    ['Full name', [record.firstName, record.middleName, record.lastName, record.nameSuffix].filter(Boolean).join(' ')],
+    ['Former or maiden name', record.formerOrMaidenName],
+    ['Date of birth', record.dateOfBirth],
+    ['Student / alumni ID', record.studentAlumniId],
+    ['Status', record.academicStatus === 'alumnus' ? 'Alumnus' : record.academicStatus === 'graduating_student' ? 'Graduating student' : ''],
+    ['College / department and program', record.collegeDepartmentProgram],
+    ['Year admitted', record.yearAdmitted],
+    ['Graduation year', record.graduationYear],
+    ['Mobile number', record.mobileNumber],
+    ['Current address', record.currentAddress],
+    ['Alternate email', record.alternateEmail]
+  ];
+}
+
+function RequestDetail({ requestId, currentUser, onClose, onChanged, setMessage }) {
+  const [detail, setDetail] = useState(null);
+  const [reason, setReason] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  const load = useCallback(async () => {
+    try { setDetail(await api(`/staff/account-requests/${requestId}`)); }
+    catch (error) { setMessage(error.message); onClose(); }
+  }, [requestId]);
+
+  useEffect(() => {
+    // Opening a pending request moves it to "Under review" so the user sees progress.
+    post(`/staff/account-requests/${requestId}/start-review`).catch(() => {}).finally(load);
+  }, [requestId, load]);
+
+  async function act(path, body, successRefresh = true) {
+    setBusy(true);
+    try {
+      setMessage((await post(path, body)).message);
+      setReason('');
+      if (successRefresh) await load();
+      onChanged();
+    } catch (error) { setMessage(error.message); }
+    finally { setBusy(false); }
+  }
+
+  if (!detail) return <section className="card"><p className="muted">Loading request…</p></section>;
+  const { request, user, record, events, documents } = detail;
+  const reviewable = ['pending', 'under_review'].includes(request.status);
+  const revocable = request.status === 'approved' && user.record_status === 'approved';
+  const rows = recordRows(record);
+
+  return (
+    <section className="card">
+      <div className="card-heading">
+        <div>
+          <p className="eyebrow">VERIFICATION REQUEST</p>
+          <h2>{request.reference_number}</h2>
+          <p className="muted">{user.first_name} {user.last_name} · {user.email}</p>
+        </div>
+        <div className="button-row">
+          <Pill tone={statusTone(request.status)}>{REQUEST_STATUS_LABELS[request.status]}</Pill>
+          <button type="button" className="secondary" onClick={onClose}>Close</button>
+        </div>
+      </div>
+
+      <div className="detail-grid">
+        <div>
+          <h3>Submitted record</h3>
+          <div className="rows">{rows.map(([label, value]) => <div key={label}><span>{label}</span><strong>{value || '—'}</strong></div>)}</div>
+        </div>
+        <div>
+          <h3>Verification</h3>
+          <div className="rows">
+            <div><span>Method</span><strong>{METHOD_LABELS[request.verification_method]}</strong></div>
+            <div><span>Message from user</span><strong>{request.user_message || '—'}</strong></div>
+          </div>
+          <p className="muted small">
+            {request.verification_method === 'supporting_document' && (documents.length
+              ? 'Compare the document with the submitted details and with registrar records. A government ID alone proves identity, not alumni status.'
+              : 'No document is on file. Return the request for correction and ask for one.')}
+            {request.verification_method === 'registrar_record_match' && 'Check every field against registrar records. Approve only if all of them match. Escalate doubtful cases by asking for in-person verification.'}
+            {request.verification_method === 'in_person' && 'Approve only after the person visits the office with a valid ID and matches the institutional records.'}
+          </p>
+          {documents.length > 0 && <DocumentViewer documents={documents} canView={currentUser.role === 'super_admin' || Boolean(currentUser.permissions?.documentAccess)} setMessage={setMessage} />}
+
+          <h3>Timeline</h3>
+          <ol className="timeline-list">
+            {events.map((event, index) => <li key={index}><strong>{REQUEST_STATUS_LABELS[event.to_status]}</strong><small>{formatDate(event.created_at)} · {event.actor}{event.reason ? ` · ${event.reason}` : ''}</small></li>)}
+          </ol>
+        </div>
+      </div>
+
+      <div className="actions">
+        {(reviewable || revocable) && (
+          <label>Reason {reviewable ? '(required to return or reject; shown to the user)' : '(required to revoke; shown to the user)'}
+            <textarea value={reason} onChange={(e) => setReason(e.target.value)} />
+          </label>
+        )}
+        {reviewable && (
+          <div className="button-row">
+            <button type="button" disabled={busy} onClick={() => act(`/staff/account-requests/${request.id}/decision`, { decision: 'approved', reason })}>Approve</button>
+            <button type="button" className="secondary" disabled={busy || !reason.trim()} onClick={() => act(`/staff/account-requests/${request.id}/decision`, { decision: 'needs_correction', reason })}>Return for correction</button>
+            <button type="button" className="danger" disabled={busy || !reason.trim()} onClick={() => act(`/staff/account-requests/${request.id}/decision`, { decision: 'rejected', reason })}>Reject</button>
+          </div>
+        )}
+        {revocable && (
+          <div className="button-row">
+            <button type="button" className="danger" disabled={busy || !reason.trim()} onClick={() => act(`/staff/account-requests/${request.id}/revoke`, { reason })}>Revoke approval</button>
+          </div>
+        )}
+        <div className="block-box">
+          {user.resubmission_blocked ? (
+            <>
+              <p className="muted">Resubmission is blocked: {user.resubmission_block_reason}</p>
+              <button type="button" className="secondary" disabled={busy} onClick={() => act(`/staff/users/${user.id}/resubmission-block`, { blocked: false })}>Lift resubmission block</button>
+            </>
+          ) : (
+            <BlockForm disabled={busy} onBlock={(blockReason) => act(`/staff/users/${user.id}/resubmission-block`, { blocked: true, reason: blockReason })} />
+          )}
+        </div>
+      </div>
+    </section>
+  );
+}
+
+function DocumentViewer({ documents, canView, setMessage }) {
+  const [viewing, setViewing] = useState(null);
+  const [password, setPassword] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  async function open(id) {
+    // Open the tab first (browsers block pop-ups opened after an await), then point it at the signed link.
+    const tab = window.open('', '_blank');
+    setBusy(true);
+    try {
+      const data = await post(`/staff/documents/${id}/view`, { currentPassword: password });
+      if (tab) { tab.opener = null; tab.location.href = data.url; } else { window.location.href = data.url; }
+      setMessage(`Document opened. The link expires in ${data.expiresInSeconds} seconds. This view was logged.`);
+      setViewing(null);
+      setPassword('');
+    } catch (error) {
+      tab?.close();
+      setMessage(error.message);
+    } finally { setBusy(false); }
+  }
+
+  return (
+    <ul className="list">
+      {documents.map((doc) => (
+        <li key={doc.id}>
+          <div className="list-row">
+            <span><strong>{doc.documentTypeLabel}</strong><small>{doc.originalFilename} · {formatBytes(doc.byteSize)} · {formatDate(doc.uploadedAt)}</small></span>
+            {canView ? <button type="button" className="secondary" onClick={() => setViewing(viewing === doc.id ? null : doc.id)}>View</button> : <small>Needs Supporting documents permission</small>}
+          </div>
+          {viewing === doc.id && (
+            <div className="form inset">
+              <label>Re-enter your password to open this document<input type="password" value={password} onChange={(e) => setPassword(e.target.value)} /></label>
+              <div className="button-row"><button type="button" disabled={busy || !password} onClick={() => open(doc.id)}>Open document</button></div>
+            </div>
+          )}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function BlockForm({ onBlock, disabled }) {
+  const [open, setOpen] = useState(false);
+  const [reason, setReason] = useState('');
+  if (!open) return <button type="button" className="link-button" onClick={() => setOpen(true)}>Block this account from resubmitting…</button>;
+  return (
+    <div className="form">
+      <label>Reason for blocking resubmission<textarea value={reason} onChange={(e) => setReason(e.target.value)} /></label>
+      <div className="button-row">
+        <button type="button" className="danger" disabled={disabled || !reason.trim()} onClick={() => onBlock(reason)}>Block resubmission</button>
+        <button type="button" className="secondary" onClick={() => setOpen(false)}>Cancel</button>
+      </div>
+    </div>
+  );
+}
+
+function AccountRequestsPanel({ currentUser, setMessage }) {
+  const [view, setView] = useState('open');
+  const [requests, setRequests] = useState([]);
+  const [selected, setSelected] = useState(null);
+  const load = useCallback(async () => {
+    try { setRequests((await api(`/staff/account-requests?view=${view}`)).requests); }
+    catch (error) { setMessage(error.message); }
+  }, [view, setMessage]);
+  useEffect(() => { load(); }, [load]);
+
+  if (selected) return <RequestDetail requestId={selected} currentUser={currentUser} onClose={() => { setSelected(null); load(); }} onChanged={load} setMessage={setMessage} />;
+
+  return (
+    <section className="card">
+      <div className="card-heading">
+        <div><h2>Account Requests</h2><p className="muted">Verification requests, oldest first. Your own requests never appear here.</p></div>
+        <button type="button" className="secondary" onClick={load}>Refresh</button>
+      </div>
+      <div className="tabs">
+        {STAFF_VIEWS.map((item) => <button key={item.key} type="button" className={view === item.key ? 'tab active' : 'tab'} onClick={() => setView(item.key)}>{item.label}</button>)}
+      </div>
+      {requests.length === 0 ? <p className="empty">No requests here.</p> : (
+        <ul className="list">
+          {requests.map((request) => (
+            <li key={request.id}>
+              <button type="button" className="list-row as-button" onClick={() => setSelected(request.id)}>
+                <span>
+                  <strong>{request.reference_number} · {request.first_name} {request.last_name}</strong>
+                  <small>{METHOD_LABELS[request.verification_method]} · {formatDate(request.created_at)}{request.resubmission_blocked ? ' · resubmission blocked' : ''}</small>
+                </span>
+                <Pill tone={statusTone(request.status)}>{REQUEST_STATUS_LABELS[request.status]}</Pill>
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
+  );
+}
+
+/* ------------------------------------------------------------------ staff: private record lookup */
+
+const STAFF_EDIT_FIELDS = [
+  { key: 'firstName', label: 'First name' },
+  { key: 'middleName', label: 'Middle name' },
+  { key: 'lastName', label: 'Last name' },
+  { key: 'nameSuffix', label: 'Suffix' },
+  { key: 'formerOrMaidenName', label: 'Former or maiden name' },
+  { key: 'dateOfBirth', label: 'Date of birth', type: 'date' },
+  { key: 'studentAlumniId', label: 'Student / alumni ID' },
+  { key: 'academicStatus', label: 'Status', options: [['graduating_student', 'Graduating student'], ['alumnus', 'Alumnus']] },
+  { key: 'collegeDepartmentProgram', label: 'College / department and program' },
+  { key: 'yearAdmitted', label: 'Year admitted', type: 'number' },
+  { key: 'graduationYear', label: 'Graduation year', type: 'number' }
+];
+
+function RecordEditForm({ userId, record, onSaved, onCancel, setMessage }) {
+  const initial = Object.fromEntries(STAFF_EDIT_FIELDS.map(({ key }) => [key, record[key] ?? '']));
+  const [values, setValues] = useState(initial);
+  const [reason, setReason] = useState('');
+  const [busy, setBusy] = useState(false);
+  const changes = Object.fromEntries(Object.entries(values).filter(([key, value]) => String(value) !== String(initial[key])));
+  const changedCount = Object.keys(changes).length;
+
+  async function save() {
+    setBusy(true);
+    try {
+      const data = await api(`/staff/records/${userId}`, { method: 'PUT', body: JSON.stringify({ changes, reason }) });
+      setMessage(data.message);
+      onSaved();
+    } catch (error) { setMessage(error.message); }
+    finally { setBusy(false); }
+  }
+
+  return (
+    <div className="form inset">
+      <h3>Edit staff-controlled fields</h3>
+      <p className="muted small">Contact details are changed by the user. Every change is logged with your reason.</p>
+      <div className="edit-grid">
+        {STAFF_EDIT_FIELDS.map((field) => (
+          <label key={field.key}>{field.label}
+            {field.options ? (
+              <select value={values[field.key]} onChange={(e) => setValues({ ...values, [field.key]: e.target.value })}>
+                <option value="">—</option>
+                {field.options.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+              </select>
+            ) : (
+              <input type={field.type || 'text'} value={values[field.key]} onChange={(e) => setValues({ ...values, [field.key]: e.target.value })} />
+            )}
+          </label>
+        ))}
+      </div>
+      <label>Reason for the change (required)<textarea value={reason} onChange={(e) => setReason(e.target.value)} /></label>
+      <div className="button-row">
+        <button type="button" disabled={busy || !changedCount || !reason.trim()} onClick={save}>Save {changedCount ? `${changedCount} change${changedCount === 1 ? '' : 's'}` : 'changes'}</button>
+        <button type="button" className="secondary" onClick={onCancel}>Cancel</button>
+      </div>
+    </div>
+  );
+}
+
+function RecordLookupDetail({ userId, currentUser, onClose, setMessage }) {
+  const [detail, setDetail] = useState(null);
+  const [editing, setEditing] = useState(false);
+  const canEdit = currentUser.role === 'super_admin' || Boolean(currentUser.permissions?.recordEdit);
+  const canViewDocuments = currentUser.role === 'super_admin' || Boolean(currentUser.permissions?.documentAccess);
+
+  const load = useCallback(async () => {
+    try { setDetail(await api(`/staff/records/${userId}`)); }
+    catch (error) { setMessage(error.message); onClose(); }
+  }, [userId]);
+  useEffect(() => { load(); }, [load]);
+
+  if (!detail) return <section className="card"><p className="muted">Loading record…</p></section>;
+  const { user, record, documents } = detail;
+  return (
+    <section className="card">
+      <div className="card-heading">
+        <div>
+          <p className="eyebrow">PRIVATE RECORD · READ-ONLY{canEdit ? ' UNLESS EDITED' : ''}</p>
+          <h2>{[record.firstName, record.lastName].filter(Boolean).join(' ') || user.email}</h2>
+          <p className="muted">{user.email} · last updated {formatDate(record.updatedAt)}</p>
+        </div>
+        <div className="button-row">
+          <Pill tone={statusTone(user.recordStatus)}>{RECORD_STATUS_LABELS[user.recordStatus] || user.recordStatus}</Pill>
+          <button type="button" className="secondary" onClick={onClose}>Back to results</button>
+        </div>
+      </div>
+      <div className="detail-grid">
+        <div>
+          <h3>Record</h3>
+          <div className="rows">{recordRows(record).map(([label, value]) => <div key={label}><span>{label}</span><strong>{value || '—'}</strong></div>)}</div>
+        </div>
+        <div>
+          <h3>Supporting documents</h3>
+          {documents.length ? <DocumentViewer documents={documents} canView={canViewDocuments} setMessage={setMessage} /> : <p className="empty">No documents on file.</p>}
+        </div>
+      </div>
+      {canEdit && !editing && <div className="actions"><button type="button" className="secondary" onClick={() => setEditing(true)}>Edit record</button></div>}
+      {canEdit && editing && <RecordEditForm userId={userId} record={record} setMessage={setMessage} onCancel={() => setEditing(false)} onSaved={() => { setEditing(false); load(); }} />}
+    </section>
+  );
+}
+
+function RecordLookupPanel({ currentUser, setMessage }) {
+  const [q, setQ] = useState('');
+  const [graduationYear, setGraduationYear] = useState('');
+  const [results, setResults] = useState(null);
+  const [selected, setSelected] = useState(null);
+  const [busy, setBusy] = useState(false);
+
+  async function search(event) {
+    event?.preventDefault();
+    setBusy(true);
+    try {
+      const params = new URLSearchParams();
+      if (q.trim()) params.set('q', q.trim());
+      if (graduationYear) params.set('graduationYear', graduationYear);
+      setResults(await api(`/staff/records?${params}`));
+    } catch (error) { setMessage(error.message); }
+    finally { setBusy(false); }
+  }
+
+  if (selected) return <RecordLookupDetail userId={selected} currentUser={currentUser} setMessage={setMessage} onClose={() => { setSelected(null); if (results) search(); }} />;
+
+  return (
+    <section className="card">
+      <div className="card-heading">
+        <div><h2>Record Lookup</h2><p className="muted">Search private records by name, student / alumni ID, program, or graduation year. Every record you open is logged.</p></div>
+      </div>
+      <form className="lookup-form" onSubmit={search}>
+        <label>Name, ID, or program<input value={q} onChange={(e) => setQ(e.target.value)} placeholder="At least 2 characters" /></label>
+        <label>Graduation year<input type="number" value={graduationYear} onChange={(e) => setGraduationYear(e.target.value)} /></label>
+        <button type="submit" disabled={busy || (q.trim().length < 2 && !graduationYear)}>Search</button>
+      </form>
+      {results && (results.results.length === 0 ? <p className="empty">No matching records.</p> : (
+        <>
+          <ul className="list">
+            {results.results.map((row) => (
+              <li key={row.userId}>
+                <button type="button" className="list-row as-button" onClick={() => setSelected(row.userId)}>
+                  <span>
+                    <strong>{row.name || 'Name not entered'}</strong>
+                    <small>{[row.studentAlumniId, row.collegeDepartmentProgram, row.graduationYear && `Class of ${row.graduationYear}`].filter(Boolean).join(' · ')}</small>
+                  </span>
+                  <Pill tone={statusTone(row.recordStatus)}>{RECORD_STATUS_LABELS[row.recordStatus] || row.recordStatus}</Pill>
+                </button>
+              </li>
+            ))}
+          </ul>
+          {results.truncated && <p className="muted small">Showing the first 25 matches. Narrow the search to find a specific record.</p>}
+        </>
+      ))}
+    </section>
+  );
+}
+
+/* ------------------------------------------------------------------ super admin: staff accounts */
+
+function PermissionPicker({ value, onChange }) {
+  function toggle(key, checked) {
+    const next = { ...value, [key]: checked };
+    if (!next.recordLookup) next.recordEdit = false;
+    if (!next.accountRequests && !next.recordLookup) next.documentAccess = false;
+    onChange(next);
+  }
+  const disabledFor = (key) => (key === 'recordEdit' && !value.recordLookup) || (key === 'documentAccess' && !value.accountRequests && !value.recordLookup);
+  return (
+    <div className="permission-grid">
+      {PERMISSIONS.map((permission) => (
+        <label className="check" key={permission.key} title={permission.requires ? `Requires ${permission.requires}` : ''}>
+          <input type="checkbox" disabled={disabledFor(permission.key)} checked={Boolean(value[permission.key])} onChange={(e) => toggle(permission.key, e.target.checked)} />
+          {permission.label}
+        </label>
+      ))}
+    </div>
+  );
+}
+
+function StaffAccountsPanel({ currentUser, setMessage }) {
+  const [accounts, setAccounts] = useState([]);
+  const [selected, setSelected] = useState('');
+  const [positionTitle, setPositionTitle] = useState('');
+  const [permissions, setPermissions] = useState(DEFAULT_PERMISSIONS);
+  const [password, setPassword] = useState('');
+  const [editing, setEditing] = useState(null);
+  const [editPermissions, setEditPermissions] = useState(DEFAULT_PERMISSIONS);
+
+  const load = useCallback(async () => {
+    try { setAccounts((await api('/staff/accounts')).accounts); } catch (error) { setMessage(error.message); }
+  }, [setMessage]);
+  useEffect(() => { load(); }, [load]);
+
+  const candidates = accounts.filter((account) => account.role === 'user' && account.accountStatus === 'active' && account.emailVerified);
+  const elevated = accounts.filter((account) => account.role !== 'user');
+
+  async function run(path, body, after) {
+    try { setMessage((await post(path, body)).message); setPassword(''); after?.(); await load(); }
+    catch (error) { setMessage(error.message); }
+  }
+
+  return (
+    <section className="card">
+      <div className="card-heading">
+        <div><h2>Staff Accounts</h2><p className="muted">Give the Staff role to an existing active, email-verified account.</p></div>
+        <button type="button" className="secondary" onClick={load}>Refresh</button>
+      </div>
+      <div className="form">
+        <label>Account
+          <select value={selected} onChange={(e) => setSelected(e.target.value)}>
+            <option value="">Choose an active User</option>
+            {candidates.map((account) => <option key={account.id} value={account.id}>{account.firstName} {account.lastName} — {account.email}</option>)}
+          </select>
+        </label>
+        <label>Position / title (optional)<input value={positionTitle} onChange={(e) => setPositionTitle(e.target.value)} /></label>
+        <PermissionPicker value={permissions} onChange={setPermissions} />
+        <label>Your password (to confirm)<input type="password" value={password} onChange={(e) => setPassword(e.target.value)} /></label>
+        <div className="button-row">
+          <button type="button" disabled={!selected || !password} onClick={() => run('/staff/assign', { userId: selected, positionTitle, permissions, currentPassword: password }, () => { setSelected(''); setPositionTitle(''); setPermissions(DEFAULT_PERMISSIONS); })}>Assign Staff role</button>
+        </div>
+      </div>
+
+      <h3>Staff and Super Admins</h3>
+      <ul className="list">
+        {elevated.map((account) => (
+          <li key={account.id}>
+            <div className="list-row">
+              <span>
+                <strong>{account.firstName} {account.lastName} · {account.email}</strong>
+                <small>{ROLE_LABELS[account.role]}{account.positionTitle ? ` · ${account.positionTitle}` : ''}{account.role === 'staff' ? ` · ${PERMISSIONS.filter((p) => account.permissions[p.key]).map((p) => p.label).join(', ') || 'no permissions'}` : ''}</small>
+              </span>
+              {account.role === 'staff' && account.id !== currentUser.id && (
+                <span className="button-row">
+                  <button type="button" className="secondary" onClick={() => { setEditing(account.id); setEditPermissions(account.permissions); }}>Edit permissions</button>
+                  <button type="button" className="danger" onClick={() => run('/staff/remove', { userId: account.id })}>Remove Staff</button>
+                </span>
+              )}
+            </div>
+            {editing === account.id && (
+              <div className="form inset">
+                <PermissionPicker value={editPermissions} onChange={setEditPermissions} />
+                <label>Your password (to confirm)<input type="password" value={password} onChange={(e) => setPassword(e.target.value)} /></label>
+                <div className="button-row">
+                  <button type="button" disabled={!password} onClick={() => run('/staff/permissions', { userId: account.id, permissions: editPermissions, currentPassword: password }, () => setEditing(null))}>Save permissions</button>
+                  <button type="button" className="secondary" onClick={() => setEditing(null)}>Cancel</button>
+                </div>
+              </div>
+            )}
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
+/* ------------------------------------------------------------------ dashboards */
+
+function StaffArea({ user, setMessage }) {
+  const canAccountRequests = user.role === 'super_admin' || user.permissions?.accountRequests;
+  const canRecordLookup = user.role === 'super_admin' || user.permissions?.recordLookup;
+  const tabs = [
+    canAccountRequests && { key: 'requests', label: 'Account Requests' },
+    canRecordLookup && { key: 'lookup', label: 'Record Lookup' },
+    user.role === 'super_admin' && { key: 'staff', label: 'Staff Accounts' },
+    { key: 'mine', label: 'My Record' }
+  ].filter(Boolean);
+  const [tab, setTab] = useState(tabs[0].key);
+  useEffect(() => { if (!tabs.some((item) => item.key === tab)) setTab(tabs[0].key); }, [user.role, canAccountRequests, canRecordLookup]);
+
+  return (
+    <>
+      <div className="tabs">
+        {tabs.map((item) => <button key={item.key} type="button" className={tab === item.key ? 'tab active' : 'tab'} onClick={() => setTab(item.key)}>{item.label}</button>)}
+      </div>
+      {tab === 'requests' && <AccountRequestsPanel currentUser={user} setMessage={setMessage} />}
+      {tab === 'lookup' && <RecordLookupPanel currentUser={user} setMessage={setMessage} />}
+      {tab === 'staff' && <StaffAccountsPanel currentUser={user} setMessage={setMessage} />}
+      {tab === 'mine' && <UserArea user={user} setMessage={setMessage} />}
+    </>
+  );
+}
+
+function App() {
+  const [user, setUser] = useState(null);
+  const [message, setMessage] = useState('');
+  const [checking, setChecking] = useState(true);
+
+  useEffect(() => {
+    api('/auth/me').then((data) => setUser(data.user)).catch(() => {}).finally(() => setChecking(false));
+  }, []);
+
+  // Keep role and permissions in sync with the server (they can change while someone is logged in).
+  useEffect(() => {
+    if (!user) return undefined;
+    const timer = setInterval(() => {
+      api('/auth/me').then((data) => {
+        if (!data.user) { setUser(null); setMessage('Your session ended. Please log in again.'); return; }
+        setUser((current) => (JSON.stringify(current) === JSON.stringify(data.user) ? current : data.user));
+      }).catch(() => {});
+    }, 15000);
+    return () => clearInterval(timer);
+  }, [Boolean(user)]);
+
+  useEffect(() => {
+    if (!message) return undefined;
+    const timer = setTimeout(() => setMessage(''), 6000);
+    return () => clearTimeout(timer);
+  }, [message]);
+
+  async function logout() {
+    await post('/auth/logout').catch(() => {});
+    setUser(null);
+    setMessage('You are logged out.');
+  }
+
+  if (checking) return <main className="shell"><p className="muted">Loading Scholars Records…</p></main>;
+  if (window.location.pathname === '/verify-email') return <main className="shell"><VerifyPage onAuth={setUser} /></main>;
+  if (window.location.pathname === '/reset-password') return <main className="shell"><ResetPasswordPage /></main>;
+
+  const eyebrow = !user ? 'LOCAL PROTOTYPE' : user.role === 'super_admin' ? 'SUPER ADMIN DASHBOARD' : user.role === 'staff' ? 'STAFF DASHBOARD' : 'USER DASHBOARD';
+
+  return (
+    <main className="shell">
+      <header className="topbar">
+        <div>
+          <p className="eyebrow">{eyebrow}</p>
+          <h1>{user ? `Welcome, ${user.firstName || user.email}` : 'Scholars Records'}</h1>
+          <p className="subtitle">A secure, privacy-first records and verification portal.</p>
+        </div>
+        {user ? <button type="button" className="secondary" onClick={logout}>Log out</button> : <Pill tone="warn">Simulated email mode</Pill>}
+      </header>
+      {message && <p className="message" role="status">{message}</p>}
+      {!user && (
+        <div className="grid">
+          <AuthCard onAuth={setUser} setMessage={setMessage} />
+          <DevOutbox />
+        </div>
+      )}
+      {user && user.role === 'user' && <UserArea user={user} setMessage={setMessage} />}
+      {user && user.role !== 'user' && <StaffArea user={user} setMessage={setMessage} />}
+      <footer><p>No public alumni directory. Your record is visible only to you and authorized Staff.</p></footer>
+    </main>
+  );
+}
 
 createRoot(document.getElementById('root')).render(<App />);
-
-
-
-
