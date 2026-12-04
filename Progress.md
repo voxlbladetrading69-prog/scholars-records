@@ -115,13 +115,13 @@ See `app/DEPLOY.md` for the steps and environment variables.
 - **Hosting:** Vercel Hobby (free). The site is static files; the API is one Vercel function (`app/api/index.js` imports the Express app, which no longer listens on a port there). Supabase stays the database and file store, through the transaction pooler.
 - **Uploads:** direct to Supabase Storage with a signed upload link, then `POST /api/records/me/documents/complete`, where the server downloads the file and checks size and file signature before recording it. A signed ticket ties the upload to the account, type and purpose. The old upload-through-the-API route stays for local use and tests.
 - **Daily job:** Vercel Cron, once a day at 00:00 Manila time (`GET /api/cron/daily`, protected by `CRON_SECRET`). The free plan allows daily runs only. Locally the hourly in-process timer still runs.
-- **Email off (`EMAIL_MODE=off`):** chosen because there is no budget or domain for an email provider. Accounts are active at sign-up; forgot-password and email change are unavailable and say to contact the office.
-- **Super Admin:** with email off there is no address check, so the `SUPER_ADMIN_EMAIL` account must be registered right after the first deploy, before the link is shared.
+- **Email (December 5): Gmail SMTP (`EMAIL_MODE=smtp`)** with an app password, sending from the project owner's Gmail. Free, no domain needed, about 500 emails a day; some messages may land in spam without a domain of its own. Sign-up verification, forgot password and email change work again. `server/email.js` builds the messages (plain text plus simple HTML) and sends them with nodemailer. Tested against a fake SMTP server (10/10); the first real send is the Super Admin's verification email. `EMAIL_MODE=off` remains as a fallback (accounts active at sign-up, reset and email change unavailable).
+- **Super Admin:** registers with `SUPER_ADMIN_EMAIL` and verifies by email, then becomes Super Admin at first login.
 - **Tests:** direct upload, cron and email-off: 23/23. Earlier suites still pass after the upload rework: 28/28, 64/64, 63/63, 117/117, 79/79. A real browser upload through the signed link worked.
 
 ## Deferred (decided December 4; do before handling real alumni data at scale)
 
-- **Email provider:** none yet (no domain or budget). Brevo's free plan can send from one verified address without a domain. When added: email verification at sign-up, forgot password, and email change come back on, with random codes instead of `123456`.
+- **Own email domain:** Gmail SMTP works, but a school or own domain (with SPF/DKIM) would keep messages out of spam and look more official.
 - **MFA for Staff and Super Admin** (Phases.md: the first thing to add before real alumni data).
 - **Login protection:** rate limiting, temporary lockouts, CAPTCHA, generic messages.
 - **Least-privilege database role** for the app, so its connection cannot change the schema or drop the audit triggers.
