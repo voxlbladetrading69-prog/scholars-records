@@ -197,7 +197,7 @@ function AuthCard({ onAuth, setMessage }) {
       <h2>{titles[mode]}</h2>
       <p className="muted">
         {mode === 'forgot'
-          ? 'In simulated mode, the reset link appears in the Dev Outbox.'
+          ? (emailMode === 'simulated' ? 'In simulated mode, the reset link appears in the Dev Outbox.' : 'Enter your account email and we will send you a link to choose a new password.')
           : 'One account for Users, Staff, and Super Admins. Public registration always starts as a User account.'}
       </p>
       <form onSubmit={submit} className="form">

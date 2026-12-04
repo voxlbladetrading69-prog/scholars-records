@@ -6,6 +6,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { randomBytes, randomUUID, scryptSync, timingSafeEqual, createHash, createHmac } from 'node:crypto';
 import pg from 'pg';
+import { createSmtpSender } from './email.js';
 
 const { Pool } = pg;
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -14,9 +15,12 @@ const dataDir = path.join(appRoot, 'data');
 const outboxPath = path.join(dataDir, 'dev-outbox.json');
 const port = Number(process.env.PORT || 4000);
 const nodeEnv = process.env.NODE_ENV || 'development';
-// EMAIL_MODE: 'simulated' (Dev Outbox, development only) or 'off' (no email at all, until a provider is added).
+// EMAIL_MODE: 'simulated' (Dev Outbox, development only), 'smtp' (real email, e.g. Gmail with an app password),
+// or 'off' (no email at all).
 const emailMode = process.env.EMAIL_MODE || 'simulated';
 const emailOff = emailMode === 'off';
+if (!['simulated', 'smtp', 'off'].includes(emailMode)) throw new Error(`Unknown EMAIL_MODE "${emailMode}". Use simulated, smtp or off.`);
+const smtpSend = emailMode === 'smtp' ? createSmtpSender(process.env) : null;
 const onVercel = Boolean(process.env.VERCEL);
 // On Vercel the site and the API share one address; Vercel provides the production host name.
 const clientOrigin = process.env.CLIENT_ORIGIN
@@ -147,8 +151,14 @@ async function writeOutbox(entries) {
 const EMAIL_UNAVAILABLE = 'Email is not available yet, so this cannot be done online. Contact the Registrar / Alumni Office.';
 
 async function sendEmail({ to, type, link }) {
-  if (emailOff) return null; // Deferred: no email provider yet (see Progress.md, "Deferred until email").
-  if (emailMode !== 'simulated') throw new Error('Only simulated email mode is implemented locally.');
+  if (emailOff) return null;
+  if (smtpSend) {
+    try { return await smtpSend({ to, type, link }); }
+    catch (error) {
+      console.error(`[email] ${type} could not be sent: ${error.message}`);
+      throw new HttpError(502, 'The email could not be sent right now. Try again in a few minutes.');
+    }
+  }
   const entry = { id: randomUUID(), to, type, link, code: '123456', createdAt: new Date().toISOString() };
   const outbox = await readOutbox();
   outbox.unshift(entry);
@@ -413,9 +423,13 @@ app.post('/api/auth/register', requireDb, async (req, res, next) => {
       }
     });
     if (emailOff) return res.status(201).json({ message: 'Account created. You can log in now.' });
-    await sendEmail({ to: email, type: 'email_verification', link: `${clientOrigin}/verify-email?token=${token}` });
     // No session is created here: the account stays unverified until the email link is used.
-    res.status(201).json({ message: 'Account created. Open the verification link in the Dev Outbox, then log in.' });
+    try {
+      await sendEmail({ to: email, type: 'email_verification', link: `${clientOrigin}/verify-email?token=${token}` });
+    } catch {
+      return res.status(201).json({ message: 'Account created, but the verification email could not be sent. Log in and choose "Send a new verification link".' });
+    }
+    res.status(201).json({ message: smtpSend ? `Account created. We sent a verification link to ${email}. Open it, then log in.` : 'Account created. Open the verification link in the Dev Outbox, then log in.' });
   } catch (error) { next(error); }
 });
 
@@ -495,9 +509,10 @@ app.post('/api/auth/forgot-password', requireDb, async (req, res, next) => {
     if (found.rowCount) {
       const token = makeToken();
       await pool.query("insert into public.email_action_tokens (user_id, token_hash, action, expires_at) values ($1, $2, 'password_reset', now() + interval '1 hour')", [found.rows[0].id, hashToken(token)]);
-      await sendEmail({ to: email, type: 'password_reset', link: `${clientOrigin}/reset-password?token=${token}` });
+      // A send failure is logged but not shown, so the reply never reveals whether the account exists.
+      await sendEmail({ to: email, type: 'password_reset', link: `${clientOrigin}/reset-password?token=${token}` }).catch(() => {});
     }
-    res.json({ message: 'If the account exists, a password reset link was created.' });
+    res.json({ message: smtpSend ? 'If an account uses that email, we sent it a password reset link.' : 'If the account exists, a password reset link was created.' });
   } catch (error) { next(error); }
 });
 
