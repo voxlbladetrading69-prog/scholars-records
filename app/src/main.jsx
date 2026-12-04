@@ -2,7 +2,8 @@
 import { createRoot } from 'react-dom/client';
 import './styles.css';
 
-const API = 'http://127.0.0.1:4000/api';
+// Locally the API runs on its own port; in production (Vercel) the site and the API share one address.
+const API = import.meta.env.VITE_API_URL || (import.meta.env.DEV ? 'http://127.0.0.1:4000/api' : '/api');
 
 const PERMISSIONS = [
   { key: 'accountRequests', label: 'Account Requests' },
@@ -32,6 +33,19 @@ const METHOD_LABELS = {
   in_person: 'In-person verification'
 };
 const ROLE_LABELS = { user: 'User', staff: 'Staff', super_admin: 'Super Admin' };
+
+/** Email mode from the server: 'simulated' (Dev Outbox), or 'off' until an email provider is added. */
+let emailModePromise = null;
+function useEmailMode() {
+  const [mode, setMode] = useState(null);
+  useEffect(() => {
+    emailModePromise ||= fetch(`${API}/health`).then((r) => r.json()).then((d) => d.email?.mode || 'simulated').catch(() => 'simulated');
+    let live = true;
+    emailModePromise.then((m) => { if (live) setMode(m); });
+    return () => { live = false; };
+  }, []);
+  return mode;
+}
 
 async function api(path, options = {}) {
   const response = await fetch(`${API}${path}`, {
@@ -134,6 +148,7 @@ function DevOutbox() {
 }
 
 function AuthCard({ onAuth, setMessage }) {
+  const emailMode = useEmailMode();
   const [mode, setMode] = useState('login');
   const [form, setForm] = useState({ email: '', password: '', firstName: '', lastName: '', consentAccepted: false });
   const [busy, setBusy] = useState(false);
@@ -206,7 +221,8 @@ function AuthCard({ onAuth, setMessage }) {
       </form>
       {needsVerification && <button type="button" className="link-button" onClick={resend}>Send a new verification link</button>}
       <div className="auth-links">
-        {mode === 'login' && <button type="button" className="link-button" onClick={() => setMode('forgot')}>Forgot password?</button>}
+        {mode === 'login' && emailMode !== 'off' && <button type="button" className="link-button" onClick={() => setMode('forgot')}>Forgot password?</button>}
+        {mode === 'login' && emailMode === 'off' && <small className="muted">Forgot your password? Contact the Registrar / Alumni Office.</small>}
         {mode === 'login'
           ? <button type="button" className="link-button" onClick={() => setMode('register')}>Create an account</button>
           : <button type="button" className="link-button" onClick={() => setMode('login')}>Back to login</button>}
@@ -441,14 +457,7 @@ function DocumentsSection({ setMessage }) {
     if (file.size > data.maxBytes) { setMessage('The file is too large. The limit is 5 MB.'); return; }
     setBusy(true);
     try {
-      const response = await fetch(`${API}/records/me/documents`, {
-        method: 'POST',
-        credentials: 'include',
-        headers: { 'Content-Type': file.type, 'X-Document-Type': documentType, 'X-Filename': encodeURIComponent(file.name), 'X-Requested-With': 'ScholarsRecords' },
-        body: file
-      });
-      const result = await response.json().catch(() => ({}));
-      if (!response.ok) throw new Error(result.error || 'Upload failed.');
+      const result = await sendDocument(file, documentType);
       setMessage(result.message);
       setFile(null);
       setDocumentType('');
@@ -1986,16 +1995,16 @@ function displayValue(key, value) {
   return String(value);
 }
 
+/** Sends the file straight to private storage with a short-lived link, then asks the server to check and save it. */
+async function sendDocument(file, documentType, purpose = 'verification') {
+  const { uploadUrl, ticket } = await post('/records/me/documents/upload-url', { contentType: file.type, documentType, purpose, byteSize: file.size, filename: encodeURIComponent(file.name) });
+  const put = await fetch(uploadUrl, { method: 'PUT', headers: { 'Content-Type': file.type, 'x-upsert': 'false' }, body: file });
+  if (!put.ok) throw new Error('The file could not be uploaded. Try again.');
+  return post('/records/me/documents/complete', { ticket });
+}
+
 async function uploadDocument(file, documentType, purpose) {
-  const response = await fetch(`${API}/records/me/documents`, {
-    method: 'POST',
-    credentials: 'include',
-    headers: { 'Content-Type': file.type, 'X-Document-Type': documentType, 'X-Filename': encodeURIComponent(file.name), 'X-Document-Purpose': purpose, 'X-Requested-With': 'ScholarsRecords' },
-    body: file
-  });
-  const result = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(result.error || 'Upload failed.');
-  return result.document;
+  return (await sendDocument(file, documentType, purpose)).document;
 }
 
 async function downloadDataCopy(request, setMessage) {
@@ -2035,6 +2044,7 @@ function ConfirmEmailPage() {
 }
 
 function AccountSettings({ user, setMessage, onChanged }) {
+  const emailMode = useEmailMode();
   const [account, setAccount] = useState(null);
   const [emailForm, setEmailForm] = useState({ newEmail: '', currentPassword: '' });
   const [passwordForm, setPasswordForm] = useState({ currentPassword: '', newPassword: '', confirm: '' });
@@ -2065,11 +2075,12 @@ function AccountSettings({ user, setMessage, onChanged }) {
               <button type="button" className="secondary" disabled={busy === 'cancel-email'} onClick={() => run('cancel-email', () => api('/account/email/pending', { method: 'DELETE' }))}>Cancel email change</button>
             </div>
           )}
+          {emailMode === 'off' ? <p className="muted small">Changing your email needs a confirmation email, which is not available yet. Contact the Registrar / Alumni Office.</p> : (
           <form className="form" onSubmit={async (event) => { event.preventDefault(); if (await run('email', () => post('/account/email', emailForm))) setEmailForm({ newEmail: '', currentPassword: '' }); }}>
             <label>New email<input type="email" value={emailForm.newEmail} onChange={(e) => setEmailForm({ ...emailForm, newEmail: e.target.value })} autoComplete="email" /></label>
             <label>Current password<input type="password" value={emailForm.currentPassword} onChange={(e) => setEmailForm({ ...emailForm, currentPassword: e.target.value })} autoComplete="current-password" /></label>
             <div className="button-row"><button type="submit" className="secondary" disabled={busy === 'email' || !emailForm.newEmail || !emailForm.currentPassword}>Send verification link</button></div>
-          </form>
+          </form>)}
         </div>
         <div>
           <h3>Password</h3>
@@ -2515,6 +2526,7 @@ function App() {
   const [message, setMessage] = useState('');
   const [checking, setChecking] = useState(true);
   // True right after a login or email verification, so the record prompt appears once per login.
+  const emailMode = useEmailMode();
   const [justLoggedIn, setJustLoggedIn] = useState(false);
   const onAuth = useCallback((nextUser) => { setUser(nextUser); setJustLoggedIn(true); }, []);
   useEffect(() => {
@@ -2556,7 +2568,7 @@ function App() {
   if (window.location.pathname === '/reset-password') return <main className="shell"><ResetPasswordPage /></main>;
   if (window.location.pathname === '/confirm-email') return <main className="shell"><ConfirmEmailPage /></main>;
 
-  const eyebrow = !user ? 'LOCAL PROTOTYPE' : user.role === 'super_admin' ? 'SUPER ADMIN DASHBOARD' : user.role === 'staff' ? 'STAFF DASHBOARD' : 'USER DASHBOARD';
+  const eyebrow = !user ? (import.meta.env.DEV ? 'LOCAL PROTOTYPE' : 'RECORDS AND VERIFICATION') : user.role === 'super_admin' ? 'SUPER ADMIN DASHBOARD' : user.role === 'staff' ? 'STAFF DASHBOARD' : 'USER DASHBOARD';
 
   return (
     <main className="shell">
@@ -2566,7 +2578,7 @@ function App() {
           <h1>{user ? `Welcome, ${user.firstName || user.email}` : 'Scholars Records'}</h1>
           <p className="subtitle">A secure, privacy-first records and verification portal.</p>
         </div>
-        {user ? <button type="button" className="secondary" onClick={logout}>Log out</button> : <Pill tone="warn">Simulated email mode</Pill>}
+        {user ? <button type="button" className="secondary" onClick={logout}>Log out</button> : emailMode === 'simulated' && <Pill tone="warn">Simulated email mode</Pill>}
       </header>
       {message && <p className="message" role="status">{message}</p>}
       {!user && (

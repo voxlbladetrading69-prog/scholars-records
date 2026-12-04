@@ -4,7 +4,7 @@ import cors from 'cors';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { randomBytes, randomUUID, scryptSync, timingSafeEqual, createHash } from 'node:crypto';
+import { randomBytes, randomUUID, scryptSync, timingSafeEqual, createHash, createHmac } from 'node:crypto';
 import pg from 'pg';
 
 const { Pool } = pg;
@@ -14,8 +14,13 @@ const dataDir = path.join(appRoot, 'data');
 const outboxPath = path.join(dataDir, 'dev-outbox.json');
 const port = Number(process.env.PORT || 4000);
 const nodeEnv = process.env.NODE_ENV || 'development';
+// EMAIL_MODE: 'simulated' (Dev Outbox, development only) or 'off' (no email at all, until a provider is added).
 const emailMode = process.env.EMAIL_MODE || 'simulated';
-const clientOrigin = process.env.CLIENT_ORIGIN || 'http://127.0.0.1:5173';
+const emailOff = emailMode === 'off';
+const onVercel = Boolean(process.env.VERCEL);
+// On Vercel the site and the API share one address; Vercel provides the production host name.
+const clientOrigin = process.env.CLIENT_ORIGIN
+  || (process.env.VERCEL_PROJECT_PRODUCTION_URL ? `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}` : 'http://127.0.0.1:5173');
 const superAdminEmail = (process.env.SUPER_ADMIN_EMAIL || '').trim().toLowerCase();
 const sessionDays = 7;
 
@@ -41,7 +46,8 @@ if (emailMode === 'simulated' && nodeEnv === 'production') {
 }
 
 const pool = process.env.DATABASE_URL
-  ? new Pool({ connectionString: process.env.DATABASE_URL, ssl: { rejectUnauthorized: false } })
+  // Serverless functions each hold their own pool, so keep it small and use Supabase's pooler URL there.
+  ? new Pool({ connectionString: process.env.DATABASE_URL, ssl: { rejectUnauthorized: false }, max: onVercel ? 2 : 10 })
   : null;
 
 const app = express();
@@ -138,7 +144,10 @@ async function writeOutbox(entries) {
   await fs.writeFile(outboxPath, JSON.stringify(entries, null, 2), 'utf8');
 }
 
+const EMAIL_UNAVAILABLE = 'Email is not available yet, so this cannot be done online. Contact the Registrar / Alumni Office.';
+
 async function sendEmail({ to, type, link }) {
+  if (emailOff) return null; // Deferred: no email provider yet (see Progress.md, "Deferred until email").
   if (emailMode !== 'simulated') throw new Error('Only simulated email mode is implemented locally.');
   const entry = { id: randomUUID(), to, type, link, code: '123456', createdAt: new Date().toISOString() };
   const outbox = await readOutbox();
@@ -362,7 +371,7 @@ function documentView(row) {
 
 /* ------------------------------------------------------------------ system */
 
-app.get('/api/health', async (_req, res) => res.json({ application: 'ok', phase: 6, email: { mode: emailMode, simulated: emailMode === 'simulated' }, database: await databaseStatus(), storage: { configured: storageConfigured, bucket: documentsBucket }, nodeEnv, timestamp: new Date().toISOString() }));
+app.get('/api/health', async (_req, res) => res.json({ application: 'ok', phase: 6, email: { mode: emailMode, simulated: emailMode === 'simulated', enabled: !emailOff }, database: await databaseStatus(), storage: { configured: storageConfigured, bucket: documentsBucket }, nodeEnv, timestamp: new Date().toISOString() }));
 
 app.get('/api/phase0/dev-outbox', async (_req, res) => {
   if (emailMode !== 'simulated') return res.status(404).json({ error: 'Dev Outbox is disabled.' });
@@ -370,6 +379,7 @@ app.get('/api/phase0/dev-outbox', async (_req, res) => {
 });
 
 app.get('/api/phase0/synthetic-status', async (_req, res) => {
+  if (nodeEnv === 'production') return res.status(404).json({ error: 'Not found' });
   const contents = JSON.parse(await fs.readFile(path.join(dataDir, 'synthetic-records.json'), 'utf8'));
   res.json({ generatedFor: contents.generatedFor, count: contents.records.length, records: contents.records });
 });
@@ -393,9 +403,16 @@ app.post('/api/auth/register', requireDb, async (req, res, next) => {
       const userId = userResult.rows[0].id;
       await client.query('insert into public.user_profiles (user_id, first_name, last_name) values ($1, $2, $3)', [userId, firstName, lastName]);
       await client.query('insert into public.consent_records (user_id, notice_version) values ($1, $2)', [userId, 'phase1-v1']);
-      await client.query("insert into public.email_action_tokens (user_id, token_hash, action, expires_at) values ($1, $2, 'verify_email', now() + interval '24 hours')", [userId, hashToken(token)]);
       await audit(client, { action: 'account_registered', targetType: 'user', targetId: userId, personal: { email }, subjectUserId: userId });
+      if (emailOff) {
+        // Deferred: without email the address cannot be verified, so the account is active at once.
+        await client.query("update public.users set account_status = 'active', email_verified_at = now(), updated_at = now() where id = $1", [userId]);
+        await audit(client, { action: 'email_verified', targetType: 'user', targetId: userId, metadata: { method: 'email_off' } });
+      } else {
+        await client.query("insert into public.email_action_tokens (user_id, token_hash, action, expires_at) values ($1, $2, 'verify_email', now() + interval '24 hours')", [userId, hashToken(token)]);
+      }
     });
+    if (emailOff) return res.status(201).json({ message: 'Account created. You can log in now.' });
     await sendEmail({ to: email, type: 'email_verification', link: `${clientOrigin}/verify-email?token=${token}` });
     // No session is created here: the account stays unverified until the email link is used.
     res.status(201).json({ message: 'Account created. Open the verification link in the Dev Outbox, then log in.' });
@@ -403,6 +420,7 @@ app.post('/api/auth/register', requireDb, async (req, res, next) => {
 });
 
 app.post('/api/auth/resend-verification', requireDb, async (req, res, next) => {
+  if (emailOff) return res.status(503).json({ error: EMAIL_UNAVAILABLE, code: 'EMAIL_UNAVAILABLE' });
   const email = normalizeEmail(req.body?.email);
   try {
     const found = await pool.query("select id, email from public.users where email = $1 and account_status = 'unverified_email'", [email]);
@@ -470,6 +488,7 @@ app.post('/api/auth/logout', requireDb, async (req, res, next) => {
 app.get('/api/auth/me', requireDb, async (req, res, next) => { try { res.json({ user: publicUser(await currentUser(req)) }); } catch (error) { next(error); } });
 
 app.post('/api/auth/forgot-password', requireDb, async (req, res, next) => {
+  if (emailOff) return res.status(503).json({ error: 'Password reset by email is not available yet. Contact the Registrar / Alumni Office.', code: 'EMAIL_UNAVAILABLE' });
   try {
     const email = normalizeEmail(req.body?.email);
     const found = await pool.query('select id from public.users where email = $1 and account_status <> $2', [email, 'deactivated']);
@@ -741,6 +760,41 @@ app.get('/api/records/me/documents', requireDb, requireAuth, async (req, res, ne
   } catch (error) { next(error); }
 });
 
+/** Refuses a new document when the record's status or the per-user limits do not allow it. */
+async function assertCanAddDocument(client, userId, purpose) {
+  const status = (await client.query('select record_status from public.users where id = $1', [userId])).rows[0].record_status;
+  if (purpose === 'correction') {
+    if (status !== 'approved') throw new HttpError(409, 'Correction documents can only be added once your record is approved.');
+    const unattached = (await client.query("select count(*)::int as n from public.supporting_documents where user_id = $1 and deleted_at is null and purpose = 'correction' and request_id is null", [userId])).rows[0].n;
+    if (unattached >= MAX_UNATTACHED_CORRECTION_DOCUMENTS) throw new HttpError(409, 'Submit or remove your earlier correction uploads first.');
+  } else {
+    if (!DOCUMENT_EDITABLE_STATUSES.includes(status)) throw new HttpError(409, 'Documents can only be added before submitting, or when Staff return your record for correction.');
+    const count = (await client.query("select count(*)::int as n from public.supporting_documents where user_id = $1 and deleted_at is null and purpose = 'verification'", [userId])).rows[0].n;
+    if (count >= MAX_DOCUMENTS_PER_USER) throw new HttpError(409, `You can keep up to ${MAX_DOCUMENTS_PER_USER} documents. Remove one first.`);
+  }
+}
+
+function cleanFilename(raw) {
+  try { return decodeURIComponent(String(raw || 'document')).replace(/[\\/\r\n]/g, '_').slice(0, 200) || 'document'; } catch { return 'document'; }
+}
+
+/** Writes the database row for a file already in Storage. On any failure the file is removed again. */
+async function recordDocument(req, res, { objectPath, documentType, contentType, originalFilename, purpose, byteSize }) {
+  try {
+    const saved = await withTransaction(async (client) => {
+      await assertCanAddDocument(client, req.user.id, purpose);
+      const row = (await client.query('insert into public.supporting_documents (user_id, document_type, storage_path, original_filename, content_type, byte_size, purpose) values ($1,$2,$3,$4,$5,$6,$7) returning *', [req.user.id, documentType, objectPath, originalFilename, contentType, byteSize, purpose])).rows[0];
+      await audit(client, { actorUserId: req.user.id, action: 'document_uploaded', targetType: 'supporting_document', targetId: row.id, metadata: { documentType, byteSize, purpose, subjectUserId: req.user.id } });
+      return row;
+    });
+    res.status(201).json({ message: 'Document uploaded.', document: documentView(saved) });
+  } catch (error) {
+    await deleteFromStorage(objectPath).catch(() => {});
+    throw error;
+  }
+}
+
+// Upload through the API (used locally and by the automated tests).
 app.post('/api/records/me/documents', requireDb, requireStorage, requireAuth,
   express.raw({ type: Object.keys(DOCUMENT_CONTENT_TYPES), limit: DOCUMENT_MAX_BYTES }),
   async (req, res, next) => {
@@ -749,39 +803,76 @@ app.post('/api/records/me/documents', requireDb, requireStorage, requireAuth,
     const documentType = String(req.headers['x-document-type'] || '');
     // A correction document supports a correction request on an approved record (Final Draft, Section 9.2).
     const purpose = req.headers['x-document-purpose'] === 'correction' ? 'correction' : 'verification';
-    let originalFilename = 'document';
-    try { originalFilename = decodeURIComponent(String(req.headers['x-filename'] || 'document')).replace(/[\\/\r\n]/g, '_').slice(0, 200) || 'document'; } catch { /* keep default */ }
+    const originalFilename = cleanFilename(req.headers['x-filename']);
     if (!extension) return res.status(400).json({ error: 'Only PDF, JPEG, and PNG files are accepted.' });
     if (!DOCUMENT_TYPES[documentType]) return res.status(400).json({ error: 'Choose a document type.' });
     if (!Buffer.isBuffer(req.body) || req.body.length === 0) return res.status(400).json({ error: 'The file is empty.' });
     if (!matchesFileSignature(req.body, contentType)) return res.status(400).json({ error: 'The file content does not match its type.' });
     const objectPath = `${req.user.id}/${randomUUID()}.${extension}`;
     try {
-      const status = (await pool.query('select record_status from public.users where id = $1', [req.user.id])).rows[0].record_status;
-      if (purpose === 'correction') {
-        if (status !== 'approved') return res.status(409).json({ error: 'Correction documents can only be added once your record is approved.' });
-        const unattached = (await pool.query("select count(*)::int as n from public.supporting_documents where user_id = $1 and deleted_at is null and purpose = 'correction' and request_id is null", [req.user.id])).rows[0].n;
-        if (unattached >= MAX_UNATTACHED_CORRECTION_DOCUMENTS) return res.status(409).json({ error: 'Submit or remove your earlier correction uploads first.' });
-      } else {
-        if (!DOCUMENT_EDITABLE_STATUSES.includes(status)) return res.status(409).json({ error: 'Documents can only be added before submitting, or when Staff return your record for correction.' });
-        const count = (await pool.query("select count(*)::int as n from public.supporting_documents where user_id = $1 and deleted_at is null and purpose = 'verification'", [req.user.id])).rows[0].n;
-        if (count >= MAX_DOCUMENTS_PER_USER) return res.status(409).json({ error: `You can keep up to ${MAX_DOCUMENTS_PER_USER} documents. Remove one first.` });
-      }
+      await withTransaction((client) => assertCanAddDocument(client, req.user.id, purpose));
       // Upload first; the database row is written only once the file is safely stored.
       await uploadToStorage(objectPath, req.body, contentType);
-      try {
-        const saved = await withTransaction(async (client) => {
-          const row = (await client.query('insert into public.supporting_documents (user_id, document_type, storage_path, original_filename, content_type, byte_size, purpose) values ($1,$2,$3,$4,$5,$6,$7) returning *', [req.user.id, documentType, objectPath, originalFilename, contentType, req.body.length, purpose])).rows[0];
-          await audit(client, { actorUserId: req.user.id, action: 'document_uploaded', targetType: 'supporting_document', targetId: row.id, metadata: { documentType, byteSize: req.body.length, purpose, subjectUserId: req.user.id } });
-          return row;
-        });
-        res.status(201).json({ message: 'Document uploaded.', document: documentView(saved) });
-      } catch (error) {
-        await deleteFromStorage(objectPath).catch(() => {});
-        throw error;
-      }
+      await recordDocument(req, res, { objectPath, documentType, contentType, originalFilename, purpose, byteSize: req.body.length });
     } catch (error) { next(error); }
   });
+
+/*
+ * Direct upload (used by the app, and required on Vercel): 1) the server checks the request and hands out a
+ * short-lived Supabase signed upload link plus a signed ticket; 2) the browser sends the file straight to the
+ * private bucket; 3) the server downloads it, checks size and file signature, and only then records it.
+ */
+const UPLOAD_TICKET_MS = 2 * 60 * 60 * 1000; // Supabase signed upload links last two hours.
+function signTicket(payload) {
+  const body = Buffer.from(JSON.stringify(payload)).toString('base64url');
+  return `${body}.${createHmac('sha256', supabaseServiceKey).update(body).digest('base64url')}`;
+}
+function readTicket(ticket, userId) {
+  const [body, mac] = String(ticket || '').split('.');
+  const expected = body ? createHmac('sha256', supabaseServiceKey).update(body).digest('base64url') : '';
+  if (!mac || mac.length !== expected.length || !timingSafeEqual(Buffer.from(mac), Buffer.from(expected))) throw new HttpError(400, 'This upload is not valid. Try again.');
+  const payload = JSON.parse(Buffer.from(body, 'base64url').toString('utf8'));
+  if (payload.userId !== userId || !payload.objectPath.startsWith(`${userId}/`)) throw new HttpError(403, 'This upload belongs to another account.');
+  if (Date.now() > payload.expiresAt) throw new HttpError(400, 'This upload expired. Choose the file again.');
+  return payload;
+}
+
+app.post('/api/records/me/documents/upload-url', requireDb, requireStorage, requireAuth, async (req, res, next) => {
+  const contentType = String(req.body?.contentType || '');
+  const extension = DOCUMENT_CONTENT_TYPES[contentType];
+  const documentType = String(req.body?.documentType || '');
+  const purpose = req.body?.purpose === 'correction' ? 'correction' : 'verification';
+  const byteSize = Number(req.body?.byteSize);
+  if (!extension) return res.status(400).json({ error: 'Only PDF, JPEG, and PNG files are accepted.' });
+  if (!DOCUMENT_TYPES[documentType]) return res.status(400).json({ error: 'Choose a document type.' });
+  if (!Number.isInteger(byteSize) || byteSize <= 0) return res.status(400).json({ error: 'The file is empty.' });
+  if (byteSize > DOCUMENT_MAX_BYTES) return res.status(413).json({ error: 'The file is too large. The limit is 5 MB.' });
+  try {
+    await withTransaction((client) => assertCanAddDocument(client, req.user.id, purpose));
+    const objectPath = `${req.user.id}/${randomUUID()}.${extension}`;
+    const data = await storageRequest('POST', `object/upload/sign/${documentsBucket}/${encodeStoragePath(objectPath)}`, { headers: { 'Content-Type': 'application/json' }, body: '{}' });
+    if (!data?.url) throw new HttpError(502, 'Could not prepare the upload. Try again later.');
+    const uploadUrl = `${supabaseUrl}/storage/v1${data.url.startsWith('/') ? '' : '/'}${data.url}`;
+    const ticket = signTicket({ userId: req.user.id, objectPath, contentType, documentType, purpose, filename: cleanFilename(req.body?.filename), expiresAt: Date.now() + UPLOAD_TICKET_MS });
+    res.json({ uploadUrl, ticket });
+  } catch (error) { next(error); }
+});
+
+app.post('/api/records/me/documents/complete', requireDb, requireStorage, requireAuth, async (req, res, next) => {
+  try {
+    const ticket = readTicket(req.body?.ticket, req.user.id);
+    if ((await pool.query('select 1 from public.supporting_documents where storage_path = $1', [ticket.objectPath])).rowCount) throw new HttpError(409, 'This upload was already saved.');
+    const response = await fetch(`${supabaseUrl}/storage/v1/object/${documentsBucket}/${encodeStoragePath(ticket.objectPath)}`, { headers: storageHeaders() });
+    if (response.status === 400 || response.status === 404) throw new HttpError(400, 'The file did not arrive. Try uploading it again.');
+    if (!response.ok) throw new HttpError(502, 'Document storage is not available right now. Try again later.');
+    const buffer = Buffer.from(await response.arrayBuffer());
+    const reject = async (status, message) => { await deleteFromStorage(ticket.objectPath).catch(() => {}); throw new HttpError(status, message); };
+    if (!buffer.length) await reject(400, 'The file is empty.');
+    if (buffer.length > DOCUMENT_MAX_BYTES) await reject(413, 'The file is too large. The limit is 5 MB.');
+    if (!matchesFileSignature(buffer, ticket.contentType)) await reject(400, 'The file content does not match its type.');
+    await recordDocument(req, res, { objectPath: ticket.objectPath, documentType: ticket.documentType, contentType: ticket.contentType, originalFilename: ticket.filename, purpose: ticket.purpose, byteSize: buffer.length });
+  } catch (error) { next(error); }
+});
 
 app.delete('/api/records/me/documents/:id', requireDb, requireStorage, requireAuth, async (req, res, next) => {
   try {
@@ -1534,8 +1625,20 @@ app.post('/api/admin/jobs/file-requests', requireDb, requireAuth, requireRole('s
   } catch (error) { next(error); }
 });
 
+/** Vercel Cron (see vercel.json) calls this once a day with Authorization: Bearer CRON_SECRET. */
+app.get('/api/cron/daily', requireDb, async (req, res, next) => {
+  const secret = process.env.CRON_SECRET;
+  if (!secret || req.headers.authorization !== `Bearer ${secret}`) return res.status(401).json({ error: 'Not allowed.' });
+  try {
+    const files = await runFileRequestMaintenance();
+    const retention = await runRetentionMaintenance();
+    console.log('[daily-job]', JSON.stringify({ files, retention }));
+    res.json({ files, retention });
+  } catch (error) { next(error); }
+});
+
 function scheduleFileRequestMaintenance() {
-  if (!pool) return;
+  if (!pool || onVercel) return;
   const run = () => runFileRequestMaintenance()
     .then((result) => { if (result.notCollected || result.archived) console.log(`[daily-job] ${result.notCollected} not collected, ${result.archived} archived`); })
     .catch((error) => console.error('[daily-job] failed:', error.message))
@@ -1884,6 +1987,7 @@ app.post('/api/account/password', requireDb, requireAuth, async (req, res, next)
 });
 
 app.post('/api/account/email', requireDb, requireAuth, async (req, res, next) => {
+  if (emailOff) return res.status(503).json({ error: 'Changing your email needs a confirmation email, which is not available yet. Contact the Registrar / Alumni Office.', code: 'EMAIL_UNAVAILABLE' });
   const newEmail = normalizeEmail(req.body?.newEmail);
   if (!newEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(newEmail) || newEmail.length > 254) return res.status(400).json({ error: 'Enter a valid email address.' });
   try {
@@ -2373,7 +2477,9 @@ app.use((_req, res) => res.status(404).json({ error: 'Not found' }));
 
 scheduleFileRequestMaintenance();
 
-app.listen(port, '127.0.0.1', () => {
+// On Vercel, api/index.js imports the app and Vercel runs it as a function; locally it listens on a port.
+export default app;
+if (!onVercel) app.listen(port, '127.0.0.1', () => {
   console.log(`Scholars Records API listening on http://127.0.0.1:${port}`);
   console.log(`Email mode: ${emailMode}`);
   if (!pool) console.log('Database: not configured yet; add DATABASE_URL to .env after creating Supabase project.');

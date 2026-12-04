@@ -46,6 +46,10 @@ npm.cmd run db:check
 
 No real email is sent in simulated mode. Use the Dev Outbox panel from Phase 0 or inspect `data/dev-outbox.json`. Verification, password reset, and email-change links are local links. The fixed development code is `123456`.
 
+## Deployment
+
+See `DEPLOY.md` (Vercel + Supabase, `EMAIL_MODE=off` for now).
+
 ## Synthetic data only
 
 No real alumni data should enter this prototype. The included synthetic dataset is for local demos only.

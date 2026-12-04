@@ -95,12 +95,37 @@ Run these in Supabase SQL Editor, in order:
 7. `app/db/migrations/007_phase4_announcements_closures.sql` — executed November 28. `announcements` and `office_closure_days`.
 8. `app/db/migrations/008_phase5_data_rights.sql` — executed November 28. Correction details, data exports, the `audit_personal_details` side table, document purpose, two new request statuses, and two new settings. It also moved 54 personal values (registration emails and Staff position titles) out of existing audit entries; see Phase 5 below.
 9. `app/db/migrations/009_phase6_suspension_notes.sql` — executed November 28. Suspension reason, time, and author on `users`, and the `account_request_notes` table for Staff-only notes.
+10. `app/db/migrations/010_lock_data_api.sql` — executed December 4. Row level security on every table, and all grants removed from Supabase's Data API roles (`anon`, `authenticated`). The app only uses the database through its own server.
+
+**December 4: the database was reset for production.** The development data (all synthetic) was erased with `app/db/reset-database.sql`, the bucket was emptied, and `app/scripts/setup-database.mjs` rebuilt it from migrations 001–010. This Supabase project is now the live database: do not run the automated tests or the demo seed against it. A separate free project is needed for further development and testing. The first audit entry is a `reset_check` row from the post-reset check that the audit log refuses deletes.
 
 Migrations are additive. Future migrations continue with the next number.
 
 ## Current phase
 
-**Phases 2 to 6 are complete. Every success measure in Final Draft Section 19 passes with synthetic data. Next: the "at deployment" items in Phases.md.**
+**Phases 2 to 6 are complete, and the app is prepared for Vercel (December 4). Next: the first deployment, then the deferred items below.**
+
+## Deployment on Vercel (December 4)
+
+See `app/DEPLOY.md` for the steps and environment variables.
+
+- **Hosting:** Vercel Hobby (free). The site is static files; the API is one Vercel function (`app/api/index.js` imports the Express app, which no longer listens on a port there). Supabase stays the database and file store, through the transaction pooler.
+- **Uploads:** direct to Supabase Storage with a signed upload link, then `POST /api/records/me/documents/complete`, where the server downloads the file and checks size and file signature before recording it. A signed ticket ties the upload to the account, type and purpose. The old upload-through-the-API route stays for local use and tests.
+- **Daily job:** Vercel Cron, once a day at 00:00 Manila time (`GET /api/cron/daily`, protected by `CRON_SECRET`). The free plan allows daily runs only. Locally the hourly in-process timer still runs.
+- **Email off (`EMAIL_MODE=off`):** chosen because there is no budget or domain for an email provider. Accounts are active at sign-up; forgot-password and email change are unavailable and say to contact the office.
+- **Super Admin:** with email off there is no address check, so the `SUPER_ADMIN_EMAIL` account must be registered right after the first deploy, before the link is shared.
+- **Tests:** direct upload, cron and email-off: 23/23. Earlier suites still pass after the upload rework: 28/28, 64/64, 63/63, 117/117, 79/79. A real browser upload through the signed link worked.
+
+## Deferred (decided December 4; do before handling real alumni data at scale)
+
+- **Email provider:** none yet (no domain or budget). Brevo's free plan can send from one verified address without a domain. When added: email verification at sign-up, forgot password, and email change come back on, with random codes instead of `123456`.
+- **MFA for Staff and Super Admin** (Phases.md: the first thing to add before real alumni data).
+- **Login protection:** rate limiting, temporary lockouts, CAPTCHA, generic messages.
+- **Least-privilege database role** for the app, so its connection cannot change the schema or drop the audit triggers.
+- **Malware scanning** of uploads.
+- **Orphaned uploads:** a file sent to Storage whose upload is never completed stays in the bucket. A clean-up of unrecorded objects should be added to the daily job.
+- **Undecided spec gaps:** Staff-to-Super-Admin promotion, last-Super-Admin protection, Staff confidentiality notice, idle session timeout.
+- **CIT-U approval** to hold real alumni data (RA 10173), ideally through its Data Protection Officer.
 
 ### Phase 2 — User record and verification: complete
 
