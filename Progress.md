@@ -117,6 +117,7 @@ See `app/DEPLOY.md` for the steps and environment variables.
 - **Daily job:** Vercel Cron, once a day at 00:00 Manila time (`GET /api/cron/daily`, protected by `CRON_SECRET`). The free plan allows daily runs only. Locally the hourly in-process timer still runs.
 - **Email (December 5): Gmail SMTP (`EMAIL_MODE=smtp`)** with an app password, sending from the project owner's Gmail. Free, no domain needed, about 500 emails a day; some messages may land in spam without a domain of its own. Sign-up verification, forgot password and email change work again. `server/email.js` builds the messages (plain text plus simple HTML) and sends them with nodemailer. Tested against a fake SMTP server (10/10); the first real send is the Super Admin's verification email. `EMAIL_MODE=off` remains as a fallback (accounts active at sign-up, reset and email change unavailable).
 - **Super Admin:** registers with `SUPER_ADMIN_EMAIL` and verifies by email, then becomes Super Admin at first login.
+- **December 5: Super Admin registered on the live site.** The Gmail verification email arrived, the account verified, and the one-time bootstrap made it Super Admin (one `super_admin_bootstrap` audit entry). Real email delivery is confirmed.
 - **Tests:** direct upload, cron and email-off: 23/23. Earlier suites still pass after the upload rework: 28/28, 64/64, 63/63, 117/117, 79/79. A real browser upload through the signed link worked.
 
 ## Deferred (decided December 4; do before handling real alumni data at scale)
