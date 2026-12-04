@@ -109,6 +109,9 @@ Migrations are additive. Future migrations continue with the next number.
 
 See `app/DEPLOY.md` for the steps and environment variables.
 
+- **Live since December 4: https://scholars-records.vercel.app** (Vercel project `scholars-records`, deployed with `vercel deploy --prod` from `app/`; GitHub auto-deploy is not connected because the Vercel account has no GitHub login connection). Checked after deploy: health reports the database and storage connected and email off, HTTPS headers present, the cron endpoint refuses calls without the secret, the login page shows no Dev Outbox and no prototype label.
+- `DATABASE_URL` on Vercel uses the transaction pooler (port 6543). `NODE_ENV=production` is set there too, so `vercel.json` installs dev dependencies for the build.
+
 - **Hosting:** Vercel Hobby (free). The site is static files; the API is one Vercel function (`app/api/index.js` imports the Express app, which no longer listens on a port there). Supabase stays the database and file store, through the transaction pooler.
 - **Uploads:** direct to Supabase Storage with a signed upload link, then `POST /api/records/me/documents/complete`, where the server downloads the file and checks size and file signature before recording it. A signed ticket ties the upload to the account, type and purpose. The old upload-through-the-API route stays for local use and tests.
 - **Daily job:** Vercel Cron, once a day at 00:00 Manila time (`GET /api/cron/daily`, protected by `CRON_SECRET`). The free plan allows daily runs only. Locally the hourly in-process timer still runs.
