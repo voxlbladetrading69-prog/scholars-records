@@ -1940,7 +1940,7 @@ function StaffAccountsPanel({ currentUser, setMessage }) {
             <div className="list-row">
               <span>
                 <strong>{account.firstName} {account.lastName} · {account.email}</strong>
-                <small>{ROLE_LABELS[account.role]}{account.accountStatus === 'suspended' ? ' · SUSPENDED' : ''}{account.positionTitle ? ` · ${account.positionTitle}` : ''}{account.role === 'staff' ? ` · ${PERMISSIONS.filter((p) => account.permissions[p.key]).map((p) => p.label).join(', ') || 'no permissions'}` : ''}</small>
+                <small>{ROLE_LABELS[account.role]}{account.accountStatus === 'suspended' ? ' · SUSPENDED' : ''}{account.positionTitle ? ` · ${account.positionTitle}` : ''}{account.role === 'staff' ? ` · ${PERMISSIONS.filter((p) => account.permissions[p.key]).map((p) => p.label).join(', ') || 'no permissions'}` : ''}{account.role === 'staff' && !account.confidentialityAcknowledged ? ' · notice not yet acknowledged' : ''}{account.role === 'super_admin' ? ' · permanent, cannot be removed or suspended' : ''}</small>
               </span>
               {account.role === 'staff' && account.id !== currentUser.id && (
                 <span className="button-row">
@@ -2483,7 +2483,52 @@ function SystemSettingsPanel({ setMessage }) {
 
 /* ------------------------------------------------------------------ dashboards */
 
-function StaffArea({ user, setMessage }) {
+/** Shown to a new Staff member before any staff tool opens (Final Draft, Section 5.4 step 6). */
+function ConfidentialityNotice({ user, setUser, setMessage }) {
+  const [agreed, setAgreed] = useState(false);
+  const [busy, setBusy] = useState(false);
+  async function acknowledge() {
+    setBusy(true);
+    try {
+      const data = await api('/staff/confidentiality/acknowledge', { method: 'POST' });
+      setUser(data.user);
+      setMessage('Thank you. Your staff tools are now open.');
+    } catch (error) { setMessage(error.message); } finally { setBusy(false); }
+  }
+  return (
+    <section className="card">
+      <p className="eyebrow">YOU NOW HAVE STAFF ACCESS</p>
+      <h2>Confidentiality and data handling</h2>
+      <p>{user.firstName ? `${user.firstName}, the` : 'The'} Super Admin has given your account the Staff role{user.positionTitle ? ` (${user.positionTitle})` : ''}. Before your staff tools open, read and acknowledge how you must handle the records you will see.</p>
+      <ul>
+        <li>The records, requests and supporting documents in Scholars Records are personal information protected by the Data Privacy Act of 2012 (RA 10173).</li>
+        <li>Open a record or document only when your work on a request needs it. Every view is logged with your name.</li>
+        <li>Do not copy, download, photograph, print or share personal information outside the system, and do not discuss it with anyone who has no work reason to know it.</li>
+        <li>Never look up yourself, relatives, friends or colleagues out of curiosity, and do not handle your own requests.</li>
+        <li>Keep your password to yourself, log out on shared computers, and report a suspected leak or mistake to the Super Admin right away.</li>
+        <li>Misuse can lead to removal of Staff access and to action under school policy and the law.</li>
+      </ul>
+      <label className="check"><input type="checkbox" checked={agreed} onChange={(e) => setAgreed(e.target.checked)} /> I have read this notice and will handle personal information as it describes.</label>
+      <div className="button-row">
+        <button type="button" disabled={!agreed || busy} onClick={acknowledge}>Acknowledge and continue</button>
+      </div>
+    </section>
+  );
+}
+
+function StaffArea({ user, setUser, setMessage }) {
+  if (user.role === 'staff' && !user.confidentialityAcknowledged) {
+    return (
+      <>
+        <ConfidentialityNotice user={user} setUser={setUser} setMessage={setMessage} />
+        <UserArea user={user} setMessage={setMessage} />
+      </>
+    );
+  }
+  return <StaffTabs user={user} setMessage={setMessage} />;
+}
+
+function StaffTabs({ user, setMessage }) {
   const canAccountRequests = user.role === 'super_admin' || user.permissions?.accountRequests;
   const canRecordLookup = user.role === 'super_admin' || user.permissions?.recordLookup;
   const canFileRequests = user.role === 'super_admin' || user.permissions?.fileRequests;
@@ -2588,7 +2633,7 @@ function App() {
         </div>
       )}
       {user && user.role === 'user' && <UserArea user={user} setMessage={setMessage} showLoginPrompt={justLoggedIn} onLoginPromptShown={() => setJustLoggedIn(false)} />}
-      {user && user.role !== 'user' && <StaffArea user={user} setMessage={setMessage} />}
+      {user && user.role !== 'user' && <StaffArea user={user} setUser={setUser} setMessage={setMessage} />}
       <footer><p>No public alumni directory. Your record is visible only to you and authorized Staff.</p></footer>
     </main>
   );

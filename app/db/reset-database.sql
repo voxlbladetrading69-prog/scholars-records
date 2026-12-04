@@ -13,6 +13,7 @@ DROP TABLE IF EXISTS
 DROP SEQUENCE IF EXISTS public.account_request_reference_seq, public.file_request_reference_seq CASCADE;
 DROP FUNCTION IF EXISTS public.prevent_audit_log_changes() CASCADE;
 DROP FUNCTION IF EXISTS public.prevent_audit_log_truncate() CASCADE;
+DROP FUNCTION IF EXISTS public.protect_super_admin() CASCADE;
 DROP TYPE IF EXISTS public.app_role, public.account_status, public.record_verification_status,
   public.verification_method, public.account_request_status, public.file_request_status CASCADE;
 COMMIT;

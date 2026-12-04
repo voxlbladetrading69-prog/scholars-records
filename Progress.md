@@ -96,6 +96,7 @@ Run these in Supabase SQL Editor, in order:
 8. `app/db/migrations/008_phase5_data_rights.sql` — executed November 28. Correction details, data exports, the `audit_personal_details` side table, document purpose, two new request statuses, and two new settings. It also moved 54 personal values (registration emails and Staff position titles) out of existing audit entries; see Phase 5 below.
 9. `app/db/migrations/009_phase6_suspension_notes.sql` — executed November 28. Suspension reason, time, and author on `users`, and the `account_request_notes` table for Staff-only notes.
 10. `app/db/migrations/010_lock_data_api.sql` — executed December 4. Row level security on every table, and all grants removed from Supabase's Data API roles (`anon`, `authenticated`). The app only uses the database through its own server.
+11. `app/db/migrations/011_super_admin_lock_confidentiality.sql` — executed December 5 on the live database. `staff_assignments.confidentiality_acknowledged_at`, a unique index allowing only one Super Admin, and the `protect_super_admin` trigger that refuses demoting, suspending, deactivating or deleting the Super Admin (even through direct SQL).
 
 **December 4: the database was reset for production.** The development data (all synthetic) was erased with `app/db/reset-database.sql`, the bucket was emptied, and `app/scripts/setup-database.mjs` rebuilt it from migrations 001–010. This Supabase project is now the live database: do not run the automated tests or the demo seed against it. A separate free project is needed for further development and testing. The first audit entry is a `reset_check` row from the post-reset check that the audit log refuses deletes.
 
@@ -118,7 +119,17 @@ See `app/DEPLOY.md` for the steps and environment variables.
 - **Email (December 5): Gmail SMTP (`EMAIL_MODE=smtp`)** with an app password, sending from the project owner's Gmail. Free, no domain needed, about 500 emails a day; some messages may land in spam without a domain of its own. Sign-up verification, forgot password and email change work again. `server/email.js` builds the messages (plain text plus simple HTML) and sends them with nodemailer. Tested against a fake SMTP server (10/10); the first real send is the Super Admin's verification email. `EMAIL_MODE=off` remains as a fallback (accounts active at sign-up, reset and email change unavailable).
 - **Super Admin:** registers with `SUPER_ADMIN_EMAIL` and verifies by email, then becomes Super Admin at first login.
 - **December 5: Super Admin registered on the live site.** The Gmail verification email arrived, the account verified, and the one-time bootstrap made it Super Admin (one `super_admin_bootstrap` audit entry). Real email delivery is confirmed.
+- **December 5: GitHub connected to the Vercel project** (repository `voxlbladetrading69-prog/scholars-records`, production branch `main`). Its Root Directory must be `app` for pushes to build; with that set, deploy by pushing to `main` (or `vercel deploy --prod` from the repository root).
 - **Tests:** direct upload, cron and email-off: 23/23. Earlier suites still pass after the upload rework: 28/28, 64/64, 63/63, 117/117, 79/79. A real browser upload through the signed link worked.
+
+## Super Admin lock and Staff confidentiality notice (December 5)
+
+Decisions (the user's): there is only one Super Admin, nobody can be promoted to Super Admin, and the Super Admin can never be demoted, suspended or removed. New Staff get a notice that they now have Staff access, with the confidentiality and data-handling rules (Final Draft, Section 5.4 step 6). No idle timeout.
+
+- **One permanent Super Admin:** the app already had no promotion path and refused removing or suspending a Super Admin. Migration 011 now enforces it in the database too (unique index plus trigger). To hand the role over in an emergency, the database owner disables the `protect_super_admin_update` trigger in the SQL Editor on purpose.
+- **Confidentiality notice:** until a Staff member acknowledges it, every Staff tool is refused by the server (`403`, code `CONFIDENTIALITY_REQUIRED`), and the dashboard shows the notice above their own record instead of the Staff tabs. Acknowledging is audited once (`confidentiality_acknowledged`, with the notice version `2026-12-05`). Removing and re-giving the Staff role asks again. Staff Accounts shows "notice not yet acknowledged". The Super Admin is not asked.
+- **Tests (December 5), on a throwaway local Postgres (embedded-postgres), never the live database:** new suite 23/23. Earlier suites, adapted to the single Super Admin: every check passed except those needing document storage, which was switched off for the local run (uploads, document views and what depends on them). The notice was also checked in the browser.
+- `DATABASE_URL` accepts `?sslmode=disable` for a local database without TLS.
 
 ## Deferred (decided December 4; do before handling real alumni data at scale)
 
@@ -128,7 +139,8 @@ See `app/DEPLOY.md` for the steps and environment variables.
 - **Least-privilege database role** for the app, so its connection cannot change the schema or drop the audit triggers.
 - **Malware scanning** of uploads.
 - **Orphaned uploads:** a file sent to Storage whose upload is never completed stays in the bucket. A clean-up of unrecorded objects should be added to the daily job.
-- **Undecided spec gaps:** Staff-to-Super-Admin promotion, last-Super-Admin protection, Staff confidentiality notice, idle session timeout.
+- **Idle session timeout:** not wanted for now (decided December 5).
+- **Real alumni data:** the spec says none before MFA. Until then the live site holds synthetic or test accounts only.
 - **CIT-U approval** to hold real alumni data (RA 10173), ideally through its Data Protection Officer.
 
 ### Phase 2 — User record and verification: complete
@@ -348,7 +360,7 @@ Defaults chosen (the spec did not settle these):
 ### Phase 6 decisions (November 28)
 
 - Of the spec gaps found, only suspend/reactivate and internal notes were built (the user's choice).
-- Still not built, and they need a decision: promoting Staff to Super Admin, protection against removing the last Super Admin, a confidentiality notice for Staff, and an idle session timeout.
+- Decided and built December 5: one permanent Super Admin and the Staff confidentiality notice (see below). Idle timeout not wanted for now.
 - CSRF uses a custom header plus an Origin check, not tokens (the user's choice).
 - Test data: the demo seed is added; e2e accounts are kept, with a report-only clean-up script (the user's choice).
 

@@ -33,7 +33,7 @@ The site and the API run as one Vercel project (free Hobby plan): Vite builds th
 | `CRON_SECRET` | A long random string (Vercel sends it to the daily job) |
 | `CLIENT_ORIGIN` | Optional. Defaults to `https://<production domain>` from Vercel. Set it if you add a custom domain. |
 
-4. **Deploy:** `vercel deploy --prod` in `app/`, or push to the connected branch.
+4. **Deploy:** push to `main` (the GitHub repository is connected; Root Directory must be `app`). Run any new migration on the live database **before** pushing code that needs it.
 5. **Right after the first deploy, register the Super Admin.** Create an account with exactly the `SUPER_ADMIN_EMAIL` address, open the verification email, then log in. (With `EMAIL_MODE=off` there is no address check, so whoever registers that address first becomes the Super Admin.)
 
 ## Email

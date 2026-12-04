@@ -7,6 +7,13 @@
       "runtimeArgs": ["/c", "set PORT=4000&& npm.cmd --prefix app run dev"],
       "port": 5173,
       "url": "http://127.0.0.1:5173"
+    },
+    {
+      "name": "web-local-test-api",
+      "runtimeExecutable": "cmd.exe",
+      "runtimeArgs": ["/c", "set VITE_API_URL=http://127.0.0.1:4100/api&& npm.cmd --prefix app run dev:client -- --port 5174 --strictPort"],
+      "port": 5174,
+      "url": "http://127.0.0.1:5174"
     }
   ]
 }

@@ -51,7 +51,8 @@ if (emailMode === 'simulated' && nodeEnv === 'production') {
 
 const pool = process.env.DATABASE_URL
   // Serverless functions each hold their own pool, so keep it small and use Supabase's pooler URL there.
-  ? new Pool({ connectionString: process.env.DATABASE_URL, ssl: { rejectUnauthorized: false }, max: onVercel ? 2 : 10 })
+  // A local test database without TLS can opt out with ?sslmode=disable in DATABASE_URL.
+  ? new Pool({ connectionString: process.env.DATABASE_URL, ssl: /sslmode=disable/.test(process.env.DATABASE_URL) ? false : { rejectUnauthorized: false }, max: onVercel ? 2 : 10 })
   : null;
 
 const app = express();
@@ -213,7 +214,8 @@ const USER_SELECT = `
   select u.id, u.email, u.role, u.account_status, u.email_verified_at,
          p.first_name, p.last_name,
          sa.position_title, sa.account_requests, sa.document_access, sa.record_lookup,
-         sa.record_edit, sa.file_requests, sa.announcements, sa.closure_days, sa.audit_view
+         sa.record_edit, sa.file_requests, sa.announcements, sa.closure_days, sa.audit_view,
+         sa.confidentiality_acknowledged_at
   from public.users u
   left join public.user_profiles p on p.user_id = u.id
   left join public.staff_assignments sa on sa.user_id = u.id and sa.ended_at is null`;
@@ -243,6 +245,8 @@ function publicUser(user) {
     id: user.id, email: user.email, role: user.role, accountStatus: user.account_status,
     emailVerified: Boolean(user.email_verified_at), firstName: user.first_name, lastName: user.last_name,
     positionTitle: user.position_title || null,
+    // Staff acknowledge the confidentiality notice before any staff tool opens (Final Draft, Section 5.4).
+    confidentialityAcknowledged: user.role !== 'staff' || Boolean(user.confidentiality_acknowledged_at),
     permissions: user.role === 'user' ? {} : {
       accountRequests: Boolean(user.account_requests), documentAccess: Boolean(user.document_access),
       recordLookup: Boolean(user.record_lookup), recordEdit: Boolean(user.record_edit),
@@ -265,9 +269,12 @@ function requireRole(...roles) {
 }
 
 function requirePermission(permission) {
-  return (req, res, next) => req.user.role === 'super_admin' || (req.user.role === 'staff' && req.user[permission])
-    ? next()
-    : res.status(403).json({ error: 'Permission required.' });
+  return (req, res, next) => {
+    if (req.user.role === 'super_admin') return next();
+    if (req.user.role !== 'staff' || !req.user[permission]) return res.status(403).json({ error: 'Permission required.' });
+    if (!req.user.confidentiality_acknowledged_at) return res.status(403).json({ error: 'Acknowledge the confidentiality and data-handling notice first.', code: 'CONFIDENTIALITY_REQUIRED' });
+    next();
+  };
 }
 
 async function confirmOwnPassword(client, userId, password) {
@@ -536,6 +543,19 @@ app.post('/api/auth/reset-password', requireDb, async (req, res, next) => {
 
 /* ------------------------------------------------------------------ staff accounts (Super Admin) */
 
+/** Version of the notice text shown in the app, kept in the audit entry so it is clear what was acknowledged. */
+const CONFIDENTIALITY_NOTICE_VERSION = '2026-12-05';
+
+app.post('/api/staff/confidentiality/acknowledge', requireDb, requireAuth, requireRole('staff'), async (req, res, next) => {
+  try {
+    await withTransaction(async (client) => {
+      const updated = await client.query('update public.staff_assignments set confidentiality_acknowledged_at = now() where user_id = $1 and ended_at is null and confidentiality_acknowledged_at is null returning id', [req.user.id]);
+      if (updated.rowCount) await audit(client, { actorUserId: req.user.id, action: 'confidentiality_acknowledged', targetType: 'user', targetId: req.user.id, metadata: { noticeVersion: CONFIDENTIALITY_NOTICE_VERSION } });
+    });
+    res.json({ user: publicUser(await loadUser(pool, req.user.id)) });
+  } catch (error) { next(error); }
+});
+
 app.get('/api/staff/accounts', requireDb, requireAuth, requireRole('super_admin'), async (_req, res, next) => {
   try {
     const result = await pool.query(`${USER_SELECT} where u.account_status <> 'deactivated' order by u.created_at desc`);
@@ -558,7 +578,7 @@ app.post('/api/staff/assign', requireDb, requireAuth, requireRole('super_admin')
       await client.query("update public.users set role = 'staff', updated_at = now() where id = $1", [targetId]);
       await client.query(`insert into public.staff_assignments (user_id, position_title, account_requests, document_access, record_lookup, record_edit, file_requests, announcements, closure_days, audit_view, assigned_by)
         values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
-        on conflict (user_id) do update set ended_at = null, position_title = excluded.position_title, account_requests = excluded.account_requests, document_access = excluded.document_access, record_lookup = excluded.record_lookup, record_edit = excluded.record_edit, file_requests = excluded.file_requests, announcements = excluded.announcements, closure_days = excluded.closure_days, audit_view = excluded.audit_view, assigned_by = excluded.assigned_by, assigned_at = now()`,
+        on conflict (user_id) do update set ended_at = null, position_title = excluded.position_title, account_requests = excluded.account_requests, document_access = excluded.document_access, record_lookup = excluded.record_lookup, record_edit = excluded.record_edit, file_requests = excluded.file_requests, announcements = excluded.announcements, closure_days = excluded.closure_days, audit_view = excluded.audit_view, assigned_by = excluded.assigned_by, assigned_at = now(), confidentiality_acknowledged_at = null`,
         [targetId, positionTitle, permissions.accountRequests, permissions.documentAccess, permissions.recordLookup, permissions.recordEdit, permissions.fileRequests, permissions.announcements, permissions.closureDays, permissions.auditView, req.user.id]);
       await client.query('delete from public.auth_sessions where user_id = $1', [targetId]);
       await audit(client, { actorUserId: req.user.id, action: 'staff_role_assigned', targetType: 'user', targetId, metadata: { permissions }, personal: positionTitle ? { positionTitle } : null, subjectUserId: targetId });
@@ -591,6 +611,7 @@ app.post('/api/staff/remove', requireDb, requireAuth, requireRole('super_admin')
   try {
     const returned = await withTransaction(async (client) => {
       const found = await client.query('select id, role from public.users where id = $1 for update', [targetId]);
+      if (found.rows[0]?.role === 'super_admin') throw new HttpError(403, 'The Super Admin role can never be removed.');
       if (!found.rowCount || found.rows[0].role !== 'staff') throw new HttpError(400, 'That account is not Staff.');
       await client.query("update public.users set role = 'user', updated_at = now() where id = $1", [targetId]);
       await client.query('update public.staff_assignments set ended_at = now() where user_id = $1 and ended_at is null', [targetId]);
