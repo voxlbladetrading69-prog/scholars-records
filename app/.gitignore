@@ -6,3 +6,6 @@ dist/
 data/dev-outbox.json
 *.log
 .vercel
+
+.vercel
+.env*
