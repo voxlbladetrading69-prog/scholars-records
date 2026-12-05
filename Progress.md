@@ -110,7 +110,7 @@ Migrations are additive. Future migrations continue with the next number.
 
 See `app/DEPLOY.md` for the steps and environment variables.
 
-- **Live since December 4: https://scholars-records.vercel.app** (Vercel project `scholars-records`, deployed with `vercel deploy --prod` from `app/`; GitHub auto-deploy is not connected because the Vercel account has no GitHub login connection). Checked after deploy: health reports the database and storage connected and email off, HTTPS headers present, the cron endpoint refuses calls without the secret, the login page shows no Dev Outbox and no prototype label.
+- **Live since December 4: https://scholars-records.vercel.app** (Vercel project `scholars-records`, first deployed with `vercel deploy --prod` from `app/`; since December 5 it deploys from GitHub, see below). Checked after deploy: health reports the database and storage connected and email off, HTTPS headers present, the cron endpoint refuses calls without the secret, the login page shows no Dev Outbox and no prototype label.
 - `DATABASE_URL` on Vercel uses the transaction pooler (port 6543). `NODE_ENV=production` is set there too, so `vercel.json` installs dev dependencies for the build.
 
 - **Hosting:** Vercel Hobby (free). The site is static files; the API is one Vercel function (`app/api/index.js` imports the Express app, which no longer listens on a port there). Supabase stays the database and file store, through the transaction pooler.
@@ -119,7 +119,7 @@ See `app/DEPLOY.md` for the steps and environment variables.
 - **Email (December 5): Gmail SMTP (`EMAIL_MODE=smtp`)** with an app password, sending from the project owner's Gmail. Free, no domain needed, about 500 emails a day; some messages may land in spam without a domain of its own. Sign-up verification, forgot password and email change work again. `server/email.js` builds the messages (plain text plus simple HTML) and sends them with nodemailer. Tested against a fake SMTP server (10/10); the first real send is the Super Admin's verification email. `EMAIL_MODE=off` remains as a fallback (accounts active at sign-up, reset and email change unavailable).
 - **Super Admin:** registers with `SUPER_ADMIN_EMAIL` and verifies by email, then becomes Super Admin at first login.
 - **December 5: Super Admin registered on the live site.** The Gmail verification email arrived, the account verified, and the one-time bootstrap made it Super Admin (one `super_admin_bootstrap` audit entry). Real email delivery is confirmed.
-- **December 5: GitHub connected to the Vercel project** (repository `voxlbladetrading69-prog/scholars-records`, production branch `main`). Its Root Directory must be `app` for pushes to build; with that set, deploy by pushing to `main` (or `vercel deploy --prod` from the repository root).
+- **December 5: GitHub connected to the Vercel project** (repository `voxlbladetrading69-prog/scholars-records`, production branch `main`). Root Directory is set to `app`, and a GitHub-built production deploy succeeded. Deploy by pushing to `main` (or `vercel deploy --prod` from the repository root, no longer from `app/`).
 - **Tests:** direct upload, cron and email-off: 23/23. Earlier suites still pass after the upload rework: 28/28, 64/64, 63/63, 117/117, 79/79. A real browser upload through the signed link worked.
 
 ## Super Admin lock and Staff confidentiality notice (December 5)
