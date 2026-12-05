@@ -51,7 +51,15 @@ export function App() {
   // True right after a login or email verification, so the record prompt appears once per login.
   const emailMode = useEmailMode();
   const [justLoggedIn, setJustLoggedIn] = useState(false);
-  const onAuth = useCallback((nextUser) => { setUser(nextUser); setJustLoggedIn(true); }, []);
+  const onAuth = useCallback((nextUser) => {
+    setUser(nextUser); setJustLoggedIn(true);
+    // "Log in to track it" on the landing page asks to open My requests after login.
+    try {
+      const next = sessionStorage.getItem('sr_after_login');
+      sessionStorage.removeItem('sr_after_login');
+      if (next === 'requests') navigate('requests');
+    } catch { /* storage unavailable */ }
+  }, [navigate]);
   useEffect(() => {
     try {
       if (sessionStorage.getItem('sr_record_prompt')) { sessionStorage.removeItem('sr_record_prompt'); setJustLoggedIn(true); }
@@ -152,7 +160,7 @@ export function App() {
       <AppShell user={user} groups={groups} current={current} menuOpen={menuOpen} setMenuOpen={setMenuOpen} onLogout={logout} emailMode={emailMode} footer={<AppFooter />}>
         <div className="page-head">
           <h1 id="page-title" tabIndex={-1}>{title}</h1>
-          {isUserPage || current.key === 'staff/access' ? <p className="subtitle">{current.subtitle}</p> : null}
+          {(isUserPage || current.key === 'staff/access') && current.subtitle ? <p className="subtitle">{current.subtitle}</p> : null}
         </div>
         {isUserPage
           ? <UserArea user={user} page={current.key} navigate={navigate} setMessage={setMessage} showLoginPrompt={justLoggedIn} onLoginPromptShown={() => setJustLoggedIn(false)} />

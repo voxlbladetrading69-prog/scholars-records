@@ -56,7 +56,7 @@ export function AppShell({ user, groups, current, menuOpen, setMenuOpen, onLogou
       <a className="skip-link" href="#main">Skip to content</a>
 
       <header className="shell-topbar">
-        <a className="shell-brand" href="#/overview" aria-label="Scholars Records, overview">
+        <a className="shell-brand" href="#/overview">
           <span className="wordmark-mark" aria-hidden="true">SR</span>
           <span>Scholars Records</span>
         </a>
@@ -69,7 +69,7 @@ export function AppShell({ user, groups, current, menuOpen, setMenuOpen, onLogou
       {menuOpen && <button type="button" className="shell-scrim" aria-label="Close menu" onClick={() => setMenuOpen(false)} />}
 
       <aside id="side-nav" className={`shell-sidebar${menuOpen ? ' is-open' : ''}`}>
-        <a className="shell-brand shell-brand-desktop" href="#/overview" aria-label="Scholars Records, overview">
+        <a className="shell-brand shell-brand-desktop" href="#/overview">
           <span className="wordmark-mark" aria-hidden="true">SR</span>
           <span>Scholars Records<small>Registrar / Alumni Office</small></span>
         </a>

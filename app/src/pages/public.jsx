@@ -1,8 +1,10 @@
-import { ArrowLeft, BadgeCheck } from 'lucide-react';
+import { ArrowLeft, ListChecks } from 'lucide-react';
 import { LedgerBackground } from '../components/LedgerBackground.jsx';
 import { PhotoSlot } from '../components/PhotoSlot.jsx';
 import { ThemeSwitch } from '../components/ThemeSwitch.jsx';
 import '../landing.css';
+import { RequestSlip } from './landing.jsx';
+import { HAVE_READY } from './landing-sections.jsx';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Wordmark } from '../components/ui.jsx';
 import { useEmailMode, api, post } from '../lib/api.js';
@@ -84,7 +86,7 @@ export function AuthCard({ onAuth, setMessage, initialMode = 'login' }) {
 
   return (
     <section className="auth-card card">
-      <h2>{titles[mode]}</h2>
+      <h1 className="auth-card-title">{titles[mode]}</h1>
       <p className="muted">
         {mode === 'forgot' && (emailMode === 'simulated' ? 'In simulated mode, the reset link appears in the Dev Outbox.' : 'Enter your account email and we will send you a link to choose a new password.')}
         {mode === 'login' && 'Log in with the email and password you registered with.'}
@@ -283,10 +285,15 @@ export function AuthPage({ mode, onAuth, setMessage, navigate }) {
         <DevOutbox />
       </div>
       <PhotoSlot name="auth" className="auth-page-photo">
-        <div className="auth-page-quote">
-          <BadgeCheck aria-hidden="true" />
-          <p><strong>Verify once.</strong> Then request your transcript or certificate and follow every step online.</p>
-        </div>
+        {mode === 'register' ? (
+          <aside className="auth-page-panel" aria-labelledby="auth-ready-title">
+            <h2 id="auth-ready-title"><ListChecks aria-hidden="true" /> What to have ready</h2>
+            <p>You fill in your record after you confirm your email. It saves as you type.</p>
+            <ul>{HAVE_READY.map((item) => <li key={item}>{item}</li>)}</ul>
+          </aside>
+        ) : (
+          <div className="auth-page-slip" aria-hidden="true"><RequestSlip /></div>
+        )}
       </PhotoSlot>
     </div>
   );

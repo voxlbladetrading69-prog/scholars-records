@@ -137,11 +137,12 @@ export const EMPTY_RECORD = {
   mobileNumber: '', currentAddress: '', alternateEmail: '', verificationMethod: 'registrar_record_match', userMessage: ''
 };
 
+// `required` lists the step's required fields, so a step can show as finished.
 export const WIZARD_STEPS = [
-  { key: 'personal', label: 'Personal details' },
-  { key: 'academic', label: 'Academic details' },
-  { key: 'contact', label: 'Contact details' },
-  { key: 'verify', label: 'Verify and submit' }
+  { key: 'personal', label: 'Personal details', required: ['firstName', 'lastName', 'dateOfBirth'] },
+  { key: 'academic', label: 'Academic details', required: ['studentAlumniId', 'academicStatus', 'collegeDepartmentProgram', 'graduationYear'] },
+  { key: 'contact', label: 'Contact details', required: [] },
+  { key: 'verify', label: 'Verify and submit', required: null }
 ];
 
 export const REQUIRED_RECORD_FIELDS = ['firstName', 'lastName', 'dateOfBirth', 'studentAlumniId', 'academicStatus', 'collegeDepartmentProgram', 'graduationYear'];

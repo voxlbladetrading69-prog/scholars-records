@@ -211,6 +211,56 @@ Plan revised to use the design skills at every step (`UI Redesign Brief.md`, sec
 - **Local test setup for UI checks:** `app/scripts/local-test-api.mjs` (launch config `local-test-api`, port 4100) runs the API against a throwaway local Postgres on port 5433 with storage off and email simulated; the client is `web-local-test-api` (port 5174). The embedded Postgres runner lives outside the repo; it must create the `anon`, `authenticated` and `service_role` roles before the migrations. `seed-demo.mjs` stops at the first document upload when storage is off, after creating the demo Staff and the first Users.
 - **Not done yet:** shared drawer/modal/timeline/empty-state components (built on days 4–5 with the screens that use them); Staff screens not yet checked in the new shell.
 
+## Accessibility baseline (December 5)
+
+- **Tool:** the Axe plugin is installed, but its MCP server failed to connect. Scans used the same open-source axe-core engine (v4, WCAG 2.0–2.2 A/AA plus best practices), run in the browser pane.
+- **Scanned:** landing page (Vivid and Classic), `#/login` and `#/register` (both looks), and as demo User the Overview and My requests pages at desktop and 375px, including the phone drawer.
+- **Found and fixed:** brand links had an `aria-label` that didn't contain their visible text (landing nav, app sidebar, phone top bar), so the labels were removed and the visible text is now the name. The log in and create account pages had no level-one heading, so the card title is now an `h1`.
+- **Result:** 0 violations on every scanned page. Gradient text and glass cards were checked by hand because axe can't measure their background.
+
+## UI redesign, day 3: hero rethink and landing sections (December 5)
+
+- **Hero (user decision: rethink).** `frontend-design` flagged the rotating word as a common AI-generated tell. It is now a fixed headline ("Request your transcript online and know when it’s ready."), with no eyebrow label and no `→` on buttons. The visual is one paper request slip (perforation, punched notches) using the app's real status labels. Its steps advance once, then a "Ready for Pickup" rubber stamp lands. In Classic it shows already stamped and still. The verified badge, date chip and bobbing were removed.
+- **Sections (`pages/landing-sections.jsx`):**
+  - What changes: a before/after ledger.
+  - How it works: 3 numbered steps.
+  - What you can request: Transcript of Records, Certificate of Graduation and Other, with live processing time and fees.
+  - Three ways to get verified.
+  - Private by design: the one maroon band, RA 10173.
+  - Office hours: a live open/closed line, the weekly table with today marked, the office photo slot and upcoming closures.
+  - FAQ: native `<details>`.
+  - A final call to action over the graduation photo slot.
+- **Nav links:** the nav has in-page links on wide screens. They scroll with JavaScript and focus the section heading, because the router owns the URL hash.
+- **Dropped from the brief's list:** the marquee strip (`ui-ux-pro-max`: continuous decorative motion should be avoided) and the separate interactive tracker (it repeated the hero slip).
+- **New public endpoint:** `GET /api/public/office-info`. No login needed and read-only. It returns office hours, time zone, processing days, the fee per copy, and up to 5 upcoming published closures (title, dates and times only; no details, authors or ids).
+- **Skills used:** `frontend-design` (hero plan and AI-tell check), `ui-ux-pro-max` (`--domain landing`: Trust & Authority order and transparent fees; `--domain ux`: motion limits), `ux-copy` (consistent app terms, verb-first buttons, no repeated rows in the request cards).
+- **Checked:** both looks at 1366px and 375px in the browser pane. axe-core shows 0 violations, there is no horizontal scroll at 375px, and the nav jump scrolls and focuses the heading.
+- **`ui-compare` (from published conventions; UXKIN not connected):** compared with GOV.UK service start pages, transcript-ordering services and university registrar pages. Suggested next: a "What to have ready" list, office contact details (needs a setting), and a "Track a request" entry for returning users. **Polished (`ui-polish`):**
+  - Added a "What to have ready" list under How it works, using the record wizard's field names.
+  - Added "Already sent a request? Log in to track it" in the hero. It opens log in, then My requests: the flag `sr_after_login` lives in sessionStorage and is read in `App.jsx` `onAuth`. Checked end to end as demo User on the local test setup.
+  - Contact details are left out until a setting exists.
+  - axe shows 0 violations in both looks at 1366px and 375px.
+- **Axe MCP server:** it needs a Deque account, either a token from `npx @deque/axe-auth` or an `AXE_API_KEY`. Neither is set up, so it closes on start. Run `/axe-accessibility:mcp-setup` to connect it.
+- **Not done yet:** the abroad FAQ (open question A2); an office location line (needs a Super Admin setting, not in the spec yet). Auth pages still show the old "Verify once." quote; that's day 4.
+
+## UI redesign, day 4: dashboard, record form, auth pages (December 5)
+
+- **Dashboard (`pages/user/overview.jsx`, `dashboard.css`):**
+  - A verification band: a green seal once approved, otherwise the step tracker.
+  - "Your requests" shows the 3 latest file requests as rows (status pill, Pickup Date or estimated ready date), or an empty state. Approved Users get "Request a document" and "Ask for a correction".
+  - "Office today" gives the live open/closed line and the next closure. It shares `lib/office.js` with the landing page; `/api/closure-days` now also returns `timeZone`.
+  - Feature tiles show only before approval. Request counts showing "0" were removed.
+- **Record form:** finished steps show a green check (step config now lists each step's required fields), the form is capped at 760px, and the all-caps "YOUR RECORD" label was removed from the login prompt dialog.
+- **Auth pages:** log in shows a still, stamped request slip over the photo; create account shows the "What to have ready" checklist (shared `HAVE_READY`). The old "Verify once." quote was removed.
+- **Shared:** buttons with an icon get an 8px gap (`button:has(> svg)`).
+- **Checked:** as demo Users Maria (approved, with one synthetic Transcript request filed on the local DB) and Andrea (draft, date of birth filled in to test autosave and the step check). Both looks, 1366px and 375px. axe-core shows 0 violations.
+- **`ui-review` findings, all fixed (`ui-polish`):**
+  - Before approval, the dashboard shows one record block: `RecordPrompt` now takes children, and the step tracker sits inside it without the status pill (`ProgressBar showStatus={false}`). The approved band is unchanged.
+  - Phone record stepper: 4 equal 44px buttons. Step names are visually hidden but still read by screen readers, and the step title shows the current one.
+  - Removed the Overview subtitle (App renders a subtitle only when a page has one).
+  - The step bar and meter are capped at the form's 760px.
+  - Re-checked as Andrea at 1366px and 375px in both looks: axe-core shows 0 violations.
+
 ## Deferred (decided December 4; do before handling real alumni data at scale)
 
 - **Own email domain:** Gmail SMTP works, but a school or own domain (with SPF/DKIM) would keep messages out of spam and look more official.

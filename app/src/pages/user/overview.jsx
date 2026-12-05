@@ -1,7 +1,10 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { Pill, ProgressBar, LoadingCard } from '../../components/ui.jsx';
 import { api, post } from '../../lib/api.js';
-import { RECORD_STATUS_LABELS, ROLE_LABELS, formatDate, formatDay, accountStatusLabel, officeHoursText, closureTimeText, statusTone, closureDates, monthMatrix, recordPromptContent } from '../../lib/format.js';
+import { BadgeCheck, CalendarX, ChevronRight, FilePlus2, FileText, PenLine, Clock } from 'lucide-react';
+import { RECORD_STATUS_LABELS, ROLE_LABELS, USER_FILE_STATUS_LABELS, formatDate, formatDay, accountStatusLabel, officeHoursText, closureTimeText, statusTone, closureDates, monthMatrix, recordPromptContent } from '../../lib/format.js';
+import { openStatus } from '../../lib/office.js';
+import '../../dashboard.css';
 import { AccountSettings, CorrectionForm } from './account.jsx';
 import { RecordWizard, RecordPrompt, RecordPromptDialog, LockedFeatures } from './record.jsx';
 import { MyRequests, FileRequestForm, PickupReminders } from './requests.jsx';
@@ -43,7 +46,7 @@ export function ClosureDaysCard({ data, pickupDates = [] }) {
     <section className="card" id="closure-days">
       <div className="card-heading">
         <div>
-          <h2>Office closure days</h2>
+          <h2 tabIndex={-1}>Office closure days</h2>
           <p className="muted">The Registrar / Alumni Office is open {officeHoursText(data.officeHours)}. Check here before a visit or pickup.</p>
         </div>
         <div className="tabs compact" role="tablist">
@@ -94,6 +97,91 @@ export function ClosureDaysCard({ data, pickupDates = [] }) {
   );
 }
 
+
+/** Verification at the top of the dashboard: a seal once approved, otherwise the step tracker. */
+function VerificationBand({ status, latestRequest }) {
+  if (status === 'approved') {
+    return (
+      <section className="verify-band is-approved" aria-labelledby="verify-band-title">
+        <span className="verify-band-seal"><BadgeCheck aria-hidden="true" /></span>
+        <div>
+          <h2 id="verify-band-title">Your record is verified</h2>
+          <p>You can request documents and ask for corrections.{latestRequest ? ` Verification ${latestRequest.referenceNumber}.` : ''}</p>
+        </div>
+      </section>
+    );
+  }
+  return (
+    <section className="verify-band" aria-labelledby="verify-band-title">
+      <h2 id="verify-band-title">Verification progress</h2>
+      <ProgressBar status={status} />
+    </section>
+  );
+}
+
+const OPEN_FILE_STATUSES = ['pending', 'ongoing', 'ready_for_pickup'];
+
+/** The latest file requests as rows, or a first-request prompt. */
+function RecentRequests({ fileRequests, openAccount, approved, navigate }) {
+  const recent = [...fileRequests].sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt))).slice(0, 3);
+  return (
+    <section className="dash-panel" aria-labelledby="recent-title">
+      <div className="dash-panel-head">
+        <h2 id="recent-title">Your requests</h2>
+        {recent.length > 0 && <button type="button" className="link-button" onClick={() => navigate('requests')}>See all <ChevronRight aria-hidden="true" /></button>}
+      </div>
+      {recent.length === 0 ? (
+        <div className="dash-empty">
+          <FileText aria-hidden="true" />
+          <p><strong>No document requests yet.</strong> {approved ? 'Request a Transcript of Records, a Certificate of Graduation or another document, and follow it here.' : 'You can request documents once Staff approve your record.'}</p>
+        </div>
+      ) : (
+        <ul className="request-rows">
+          {recent.map((request) => (
+            <li key={request.id}>
+              <button type="button" onClick={() => navigate('requests')}>
+                <span className="request-rows-icon"><FileText aria-hidden="true" /></span>
+                <span className="request-rows-text">
+                  <strong>{request.requestTypeLabel}</strong>
+                  <span>{request.referenceNumber}{request.status === 'ready_for_pickup' && request.pickupDate ? `. Pickup from ${formatDay(request.pickupDate)}` : request.estimatedReadyDate && OPEN_FILE_STATUSES.includes(request.status) ? `. Estimated ready ${formatDay(request.estimatedReadyDate)}` : ''}</span>
+                </span>
+                <Pill tone={statusTone(request.status)}>{USER_FILE_STATUS_LABELS[request.status] || request.status}</Pill>
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+      {openAccount > 0 && <p className="dash-note">{openAccount === 1 ? '1 account request is' : `${openAccount} account requests are`} open. <button type="button" className="link-button" onClick={() => navigate('requests')}>View</button></p>}
+      {approved && (
+        <div className="button-row dash-actions">
+          <button type="button" onClick={() => navigate('requests')}><FilePlus2 aria-hidden="true" /> Request a document</button>
+          <button type="button" className="secondary" onClick={() => navigate('record')}><PenLine aria-hidden="true" /> Ask for a correction</button>
+        </div>
+      )}
+    </section>
+  );
+}
+
+/** Live open/closed line plus the next closure. */
+function OfficeToday({ data }) {
+  const [, tick] = useState(0);
+  useEffect(() => { const t = setInterval(() => tick((n) => n + 1), 60000); return () => clearInterval(t); }, []);
+  if (!data) return null;
+  const status = openStatus({ ...data, timeZone: data.timeZone || 'Asia/Manila' });
+  const next = data.closures[0];
+  return (
+    <section className="dash-panel dash-office" aria-labelledby="office-today-title">
+      <h2 id="office-today-title"><Clock aria-hidden="true" /> Office today</h2>
+      <p className={`hours-status ${status.open ? 'is-open' : 'is-closed'}`}><span className="hours-dot" aria-hidden="true" />{status.text}</p>
+      {next ? (
+        <p className="dash-office-next"><CalendarX aria-hidden="true" /><span><strong>Next closure:</strong> {next.title}, {closureDates(next)}. {closureTimeText(next)}.</span></p>
+      ) : <p className="dash-office-next">No closures are posted.</p>}
+      {/* Scrolls by script: the router owns the URL hash. */}
+      <button type="button" className="link-button" onClick={() => { const el = document.getElementById('closure-days'); el?.scrollIntoView({ block: 'start' }); el?.querySelector('h2')?.focus({ preventScroll: true }); }}>Office hours and closure calendar</button>
+    </section>
+  );
+}
+
 export function UserArea({ user, page = 'overview', navigate, setMessage, showLoginPrompt = false, onLoginPromptShown }) {
   const [state, setState] = useState(null);
   const [dialogOpen, setDialogOpen] = useState(false);
@@ -132,7 +220,6 @@ export function UserArea({ user, page = 'overview', navigate, setMessage, showLo
   const prompt = recordPromptContent(state);
   const approved = state.recordStatus === 'approved';
   const goToRecord = () => navigate('record');
-  const openFiles = state.fileRequests.filter((request) => ['pending', 'ongoing', 'ready_for_pickup'].includes(request.status)).length;
   const openAccount = state.requests.filter((request) => ['pending', 'under_review', 'needs_correction'].includes(request.status)).length;
   const dialog = dialogOpen && <RecordPromptDialog content={prompt} onAction={goToRecord} onClose={() => setDialogOpen(false)} />;
 
@@ -180,20 +267,16 @@ export function UserArea({ user, page = 'overview', navigate, setMessage, showLo
   return (
     <>
       {dialog}
-      <RecordPrompt content={prompt} onAction={goToRecord} />
+      {/* One block before approval: what to do next, with the verification steps inside it. */}
+      {prompt
+        ? <RecordPrompt content={prompt} onAction={goToRecord}><ProgressBar status={state.recordStatus} showStatus={false} /></RecordPrompt>
+        : <VerificationBand status={state.recordStatus} latestRequest={state.latestRequest} />}
       <PickupReminders fileRequests={state.fileRequests} meta={meta} closures={closureData?.closures} />
-      <section className="grid">
-        <article className="card"><h2>Verification progress</h2><ProgressBar status={state.recordStatus} /></article>
-        <article className="card">
-          <h2>Your requests</h2>
-          <dl className="rows">
-            <div><dt>Open file requests</dt><dd>{openFiles}</dd></div>
-            <div><dt>Open account requests</dt><dd>{openAccount}</dd></div>
-          </dl>
-          <div className="button-row" style={{ marginTop: 16 }}><button type="button" className="secondary" onClick={() => navigate('requests')}>View my requests</button></div>
-        </article>
-      </section>
-      {user.role === 'user' && <LockedFeatures approved={approved} onLockedClick={() => setDialogOpen(true)} onOpen={(key) => navigate(key === 'corrections' ? 'record' : 'requests')} />}
+      <div className="dash-grid">
+        <RecentRequests fileRequests={state.fileRequests} openAccount={openAccount} approved={approved} navigate={navigate} />
+        <OfficeToday data={closureData} />
+      </div>
+      {user.role === 'user' && !approved && <LockedFeatures approved={approved} onLockedClick={() => setDialogOpen(true)} onOpen={(key) => navigate(key === 'corrections' ? 'record' : 'requests')} />}
       <AnnouncementsFeed announcements={announcements} />
       {closureData && <ClosureDaysCard data={closureData} pickupDates={state.fileRequests.filter((request) => request.status === 'ready_for_pickup').map((request) => request.pickupDate)} />}
     </>

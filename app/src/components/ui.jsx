@@ -5,7 +5,7 @@ export function Pill({ children, tone = 'ok' }) {
   return <span className={`pill pill-${tone}`}>{children}</span>;
 }
 
-export function ProgressBar({ status }) {
+export function ProgressBar({ status, showStatus = true }) {
   const steps = ['Email confirmed', 'Record complete', 'Under review', 'Approved'];
   const reached = { not_started: 0, draft: 0, needs_correction: 1, rejected: 2, submitted: 1, under_review: 2, approved: 3 }[status] ?? 0;
   return (
@@ -13,7 +13,7 @@ export function ProgressBar({ status }) {
       <ol className="progress" aria-label="Verification steps">
         {steps.map((step, index) => <li key={step} className={index <= reached ? 'active' : ''}>{step}{index <= reached && <span className="sr-only"> (done)</span>}</li>)}
       </ol>
-      <p className="muted">Current status: <Pill tone={statusTone(status)}>{RECORD_STATUS_LABELS[status] || status}</Pill></p>
+      {showStatus && <p className="muted">Current status: <Pill tone={statusTone(status)}>{RECORD_STATUS_LABELS[status] || status}</Pill></p>}
     </div>
   );
 }

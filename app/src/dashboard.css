@@ -1,0 +1,65 @@
+/* User dashboard (day 4). Uses tokens from styles.css and .hours-status from landing.css-like rules below. */
+
+/* Buttons that carry an icon (shared by the signed-in pages). */
+button:has(> svg) { display: inline-flex; align-items: center; justify-content: center; gap: 8px; }
+button > svg { width: 18px; height: 18px; flex-shrink: 0; }
+.link-button > svg { width: 16px; height: 16px; }
+
+/* Verification band: the first thing on the dashboard. */
+.verify-band { margin-bottom: 20px; padding: 22px 24px; border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--surface-2); }
+.verify-band h2 { margin-bottom: 14px; font-size: 20px; }
+.verify-band.is-approved { display: flex; align-items: center; gap: 18px; background: linear-gradient(100deg, var(--ok-bg), var(--surface) 70%); border-color: rgba(29, 94, 53, .18); }
+.verify-band.is-approved h2 { margin-bottom: 2px; }
+.verify-band.is-approved p { margin: 0; color: var(--text-2); }
+.verify-band-seal { position: relative; display: grid; place-items: center; width: 52px; height: 52px; flex-shrink: 0; border-radius: 50%; background: var(--ok-fg); color: #fff; }
+.verify-band-seal::before { content: ''; position: absolute; inset: -5px; border-radius: 50%; border: 1.5px dashed rgba(29, 94, 53, .45); }
+.verify-band-seal svg { width: 26px; height: 26px; }
+
+/* Two columns: requests take the room, the office panel sits beside them. */
+.dash-grid { display: grid; grid-template-columns: minmax(0, 1.7fr) minmax(0, 1fr); gap: 20px; align-items: start; margin-bottom: 20px; }
+.dash-panel { padding: 22px 24px; border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--surface); box-shadow: var(--shadow); }
+.dash-panel h2 { font-size: 20px; }
+.dash-panel-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 8px; }
+
+.request-rows { list-style: none; margin: 0; padding: 0; }
+.request-rows li + li { border-top: 1px solid var(--border); }
+.request-rows button { display: flex; align-items: center; gap: 14px; width: 100%; min-height: 64px; padding: 12px 8px; margin: 0 -8px; width: calc(100% + 16px); border: 0; border-radius: var(--radius); background: none; color: var(--text); text-align: left; font-weight: 600; }
+.request-rows button:hover { background: var(--surface-2); }
+.request-rows-icon { display: grid; place-items: center; width: 38px; height: 38px; flex-shrink: 0; border-radius: 10px; background: var(--maroon-50); color: var(--maroon-700); }
+.request-rows-icon svg { width: 19px; height: 19px; }
+.request-rows-text { flex: 1; min-width: 0; line-height: 1.35; }
+.request-rows-text strong { display: block; }
+.request-rows-text span { color: var(--muted); font-size: 14px; font-weight: 500; }
+
+.dash-empty { display: flex; gap: 14px; align-items: flex-start; padding: 18px; margin-top: 6px; border: 1px dashed var(--border-strong); border-radius: var(--radius); background: var(--bg); }
+.dash-empty svg { width: 24px; height: 24px; flex-shrink: 0; color: var(--maroon-700); }
+.dash-empty p { margin: 0; color: var(--text-2); line-height: 1.55; }
+.dash-empty strong { color: var(--text); }
+.dash-note { margin: 12px 0 0; color: var(--text-2); }
+.dash-actions { margin-top: 18px; }
+
+.dash-office h2 { display: flex; align-items: center; gap: 8px; margin-bottom: 14px; }
+.dash-office h2 svg { width: 19px; height: 19px; color: var(--maroon-700); }
+.dash-office .hours-status { display: flex; align-items: center; gap: 10px; margin: 0 0 14px; font-size: 16px; font-weight: 700; }
+.dash-office .hours-dot { width: 10px; height: 10px; flex-shrink: 0; border-radius: 50%; }
+.dash-office .is-open { color: var(--ok-fg); }
+.dash-office .is-open .hours-dot { background: var(--ok-fg); box-shadow: 0 0 0 4px var(--ok-bg); }
+.dash-office .is-closed .hours-dot { background: var(--bad-fg); box-shadow: 0 0 0 4px var(--bad-bg); }
+.dash-office-next { display: flex; gap: 10px; margin: 0 0 8px; color: var(--text-2); font-size: 14.5px; line-height: 1.5; }
+.dash-office-next svg { width: 18px; height: 18px; flex-shrink: 0; margin-top: 2px; color: var(--maroon-700); }
+#closure-days h2:focus { outline: none; }
+
+.dash-grid + .card, .verify-band + .dash-grid { margin-top: 0; }
+
+@media (max-width: 1100px) {
+  .dash-grid { grid-template-columns: 1fr; }
+}
+@media (max-width: 560px) {
+  .verify-band, .dash-panel { padding: 18px; }
+  .dash-actions button { width: 100%; }
+}
+
+/* Record prompt with the verification steps inside it (dashboard, before approval). */
+.record-prompt:has(.record-prompt-extra) { flex-wrap: wrap; }
+.record-prompt-extra { flex-basis: 100%; padding-top: 4px; border-top: 1px solid rgba(43, 27, 27, .08); }
+.record-prompt-extra .progress { margin: 14px 0 2px; }

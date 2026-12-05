@@ -8,7 +8,7 @@ import { ImageIcon } from 'lucide-react';
  */
 export const PHOTOS = {
   hero: { src: null, alt: 'Campus walkway in daylight', label: 'Hero photo', hint: 'Campus building or walkway, daylight · landscape 2400 × 1600' },
-  auth: { src: null, alt: 'Campus scene', label: 'Login side photo', hint: 'Campus scene · portrait 1200 × 1600' },
+  auth: { src: null, alt: 'Campus scene', label: 'Sign-in side photo', hint: 'Campus scene · portrait 1200 × 1600' },
   office: { src: null, alt: 'The office service counter', label: 'Office photo', hint: 'Office counter or service window · 1600 × 1200' },
   documents: { src: null, alt: 'Envelope, folder and a blank certificate on a desk', label: 'Documents photo', hint: 'Blank certificate, envelope, stamp · 1600 × 1200' },
   graduation: { src: null, alt: 'Graduates tossing their caps', label: 'Graduation photo', hint: 'Caps in the air, from behind · 2400 × 1200' },

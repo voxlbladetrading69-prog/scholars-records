@@ -68,14 +68,14 @@ Alumni ID printing (₱500), Alumni Membership, Alumni-supported scholarships, A
 ### 5.1 Landing page (`/`)
 
 1. **Floating pill nav** (translucent, blur, shrinks on scroll): wordmark · How it works · Requests · Office hours · FAQ · *Log in* · *Create account*.
-2. **Hero**: "Your records, *verified* and within reach", with the accent word rotating (*verified / requested / ready for pickup*). Subhead, two CTAs with icons, a campus photo in a rounded frame, and floating animated cards on top: a sample request moving through statuses, a "Verified" badge, an "Estimated ready: Thu, Dec 10" chip.
+2. **Hero** (revised December 5, after the `frontend-design` check): a fixed headline, "Request your transcript online and know when it’s ready.", with no rotating or accented word, no eyebrow label and no `→` on buttons. Next to it, a campus photo with one paper **request slip** (perforation, punched notches) whose steps advance once and then get a "Ready for Pickup" rubber stamp. The verified badge and date chip were dropped.
 3. **Problem → fix cards** (SugboNow's before/after idea): "Lining up just to ask if your TOR is ready" → "Track it from your phone", and so on. Large illustrated icons.
 4. **How it works**: 3 steps with a connecting line that draws itself on scroll.
 5. **What you can request**: service cards (Transcript of Records, Certificate of Graduation, Other) in the AAO format, with live fees and processing times.
 6. **Three ways to get verified**: tabs or cards (documents, record match, in person).
-7. **Interactive sample tracker**: click a status chip to see the timeline animate (fictional data only).
+7. ~~Interactive sample tracker~~: dropped, because the hero slip already shows it.
 8. **Privacy by design** (RA 10173), our "trust" section: no directory, no user search, private documents, every view logged, deletion = anonymization.
-9. **Marquee strip** of short phrases (e.g. "No more lining up · Track every request · Private by design").
+9. ~~Marquee strip~~: dropped (decorative continuous motion; `ui-ux-pro-max` reserves that for loading indicators).
 10. **Office hours and location**: live open/closed indicator ("Open now · closes 12:00 for lunch"), weekly schedule, closures, photo of the office counter.
 11. **FAQ** accordion.
 12. **Final CTA band** with a graduation photo + **footer** (privacy notice, contact placeholders).
@@ -136,7 +136,7 @@ Same approach as agreed in the earlier chat: **design system first, then screen 
 | `ui-design-review:ui-polish` | Fixing the review findings you pick, in our style, and checking the result | Ready |
 | `design:accessibility-review` | WCAG 2.1 AA audit: contrast, keyboard use, focus, tap targets, screen readers | Ready |
 | `design:design-critique` | A quick critique of a direction before building on it | Ready |
-| Axe Accessibility (Deque) | Automated accessibility scan, fix and re-check | **Not installed.** `design:accessibility-review` covers this unless you add Axe. |
+| Axe Accessibility (Deque) | Automated accessibility scan, fix and re-check (`axe-accessibility:mcp-audit` loop) | Installed December 5, but its MCP server failed to connect in that session. Until it connects, we run the same open-source axe-core engine in the browser pane. Baseline on December 5: landing (both looks), log in, create account, and the User Overview and My requests pages (desktop and 375px) are at 0 violations. |
 
 **Rule:** a screen is not done until it has (1) been built from the design system, (2) passed a `ui-review` on phone and desktop, and (3) had its important findings fixed.
 
@@ -150,7 +150,7 @@ Same approach as agreed in the earlier chat: **design system first, then screen 
 | 4 | Tue Dec 8 | `ui-ux-pro-max --page dashboard` / `--page wizard` overrides; `ui-compare` for onboarding / sign-up and dashboards; `ux-copy` for the wizard and locked-feature prompts. Then `ui-review` on day 3 + day 4 screens. | User dashboard (stepper, quick actions, recent requests), record wizard, polished auth pages. Fix the important review findings. |
 | 5 | Wed Dec 9 | `ux-copy` for empty states, errors and confirmations; `ui-review` of the User flow end to end on phone and desktop; `ui-polish` on the findings you pick. | My Requests (list + detail drawer + timeline), file request form, account settings, loading / empty / error states. |
 | 6 | Thu Dec 10 | `ui-ux-pro-max --page staff-queue --density 7` (denser work mode); `ui-review` on Staff and Super Admin screens. | Staff and Super Admin screens on the shared components: summary cards, queue tables, detail drawers, settings panels. |
-| 7 | Fri Dec 11 | **Final review day.** `accessibility-review` on every page (WCAG AA); `ui-review` of the whole demo path; `ui-polish` on the remaining findings. Update MASTER.md. | Fixes, code splitting (bundle size), photos swapped in, e2e check on the local test database, deploy to Vercel. |
+| 7 | Fri Dec 11 | **Final review day.** An Axe scan on every page in both looks, desktop and 375px (fix, then re-scan to 0), then `accessibility-review` for what automation can't catch (keyboard, focus order, screen reader, motion); `ui-review` of the whole demo path; `ui-polish` on the remaining findings. Update MASTER.md. | Fixes, code splitting (bundle size), photos swapped in, e2e check on the local test database, deploy to Vercel. |
 | — | Sat Dec 12 | — | **Demo.** Morning buffer for fixes. |
 
 **If we fall behind:** Staff screens get the shared components only (still consistent) and one `ui-review` instead of a polish pass. The landing page and the User flow keep their full skill passes, since those are what a demo shows. The accessibility review on day 7 is never skipped.

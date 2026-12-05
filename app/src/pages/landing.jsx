@@ -1,16 +1,15 @@
 import React, { useEffect, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
-import { ArrowRight, BadgeCheck, CalendarCheck, Check, Clock, FileText, LogIn, ShieldCheck } from 'lucide-react';
+import { BadgeCheck, Check, Clock, FileText, LogIn, ShieldCheck, UserPlus } from 'lucide-react';
 import { LedgerBackground } from '../components/LedgerBackground.jsx';
 import { PhotoSlot } from '../components/PhotoSlot.jsx';
 import { ThemeSwitch } from '../components/ThemeSwitch.jsx';
 import { useMotionAllowed } from '../lib/theme.js';
+import { LandingSections, SECTION_LINKS } from './landing-sections.jsx';
 import '../landing.css';
 
-// The hero word plays through once and settles back on the first word.
-const ROTATING_WORDS = ['verified.', 'requested.', 'tracked.', 'ready for pickup.'];
-// Fictional sample request for the hero card. Never real data. Plays once and holds on "Ready for pickup".
-const SAMPLE_STEPS = ['Submitted', 'Processing', 'Ready for pickup', 'Picked up'];
+// Fictional sample request for the hero slip. Never real data. Plays once, holds on "Ready for pickup", then the stamp lands.
+const SAMPLE_STEPS = ['Pending', 'Processing', 'Ready for Pickup', 'Released'];
 const SAMPLE_FINAL_STEP = 2;
 
 const ease = [0.22, 1, 0.36, 1];
@@ -35,6 +34,22 @@ function useEntrance(allowed) {
     : { initial: false });
 }
 
+/** Opens log in, then My requests once the person is signed in (App reads this after login). */
+function trackRequest(navigate) {
+  try { sessionStorage.setItem('sr_after_login', 'requests'); } catch { /* storage unavailable */ }
+  navigate('login');
+}
+
+/** Scrolls to a section and moves focus to its heading, without touching the URL hash (the router uses it). */
+function jumpTo(event, id) {
+  event.preventDefault();
+  const section = document.getElementById(id);
+  if (!section) return;
+  const smooth = document.documentElement.dataset.theme === 'vivid' && !window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  section.scrollIntoView({ behavior: smooth ? 'smooth' : 'auto', block: 'start' });
+  section.querySelector('h2')?.focus({ preventScroll: true });
+}
+
 function LandingNav({ navigate }) {
   const [scrolled, setScrolled] = useState(false);
   useEffect(() => {
@@ -45,101 +60,82 @@ function LandingNav({ navigate }) {
   }, []);
   return (
     <header className={`landing-nav${scrolled ? ' is-scrolled' : ''}`}>
-      <a className="landing-brand" href="/" aria-label="Scholars Records home">
+      <a className="landing-brand" href="/">
         <span className="wordmark-mark" aria-hidden="true">SR</span>
         <span>Scholars Records</span>
       </a>
+      <nav className="landing-links" aria-label="On this page">
+        {SECTION_LINKS.map((link) => (
+          <a key={link.id} href={`#${link.id}`} onClick={(event) => jumpTo(event, link.id)}>{link.label}</a>
+        ))}
+      </nav>
       <div className="landing-nav-actions">
         <ThemeSwitch compact />
         <button type="button" className="btn-ghost" onClick={() => navigate('login')}>
           <LogIn aria-hidden="true" /> Log in
         </button>
         <button type="button" className="btn-primary" onClick={() => navigate('register')}>
-          Create account <ArrowRight aria-hidden="true" />
+          Create account
         </button>
       </div>
     </header>
   );
 }
 
-function RotatingWord({ paused, allowed }) {
-  // Index runs 0..length; the final step wraps back to the first word, where it stays.
-  const step = usePlayOnce(ROTATING_WORDS.length, 2600, { paused, allowed, restingIndex: 0 });
-  const word = ROTATING_WORDS[step % ROTATING_WORDS.length];
+export function RequestSlip({ paused = false, allowed = false }) {
+  const current = usePlayOnce(SAMPLE_FINAL_STEP, 1500, { paused, allowed, restingIndex: SAMPLE_FINAL_STEP });
+  const stamped = current >= SAMPLE_FINAL_STEP;
   return (
-    <span className="rotating-word">
-      {/* Screen readers get one stable sentence instead of a changing word. */}
-      <span className="sr-only">verified, requested and tracked online.</span>
-      <AnimatePresence mode="popLayout" initial={false}>
-        <motion.em
-          key={word + step}
-          aria-hidden="true"
-          initial={allowed ? { opacity: 0, y: '0.4em', filter: 'blur(6px)' } : false}
-          animate={{ opacity: 1, y: 0, filter: 'blur(0px)' }}
-          exit={{ opacity: 0, y: '-0.35em', filter: 'blur(4px)', transition: { duration: 0.25, ease: 'easeIn' } }}
-          transition={{ duration: 0.4, ease, delay: 0.05 }}
-        >
-          {word}
-        </motion.em>
-      </AnimatePresence>
-    </span>
-  );
-}
-
-function SampleTrackerCard({ paused, allowed }) {
-  const current = usePlayOnce(SAMPLE_FINAL_STEP, 2000, { paused, allowed, restingIndex: SAMPLE_FINAL_STEP });
-  return (
-    <div className="float-card tracker-card">
-      <div className="tracker-head">
-        <span className="tracker-icon"><FileText aria-hidden="true" /></span>
+    <div className="slip">
+      <div className="slip-head">
+        <span className="slip-icon"><FileText aria-hidden="true" /></span>
         <div>
           <strong>Transcript of Records</strong>
-          <span>Sample request · FR-0142</span>
+          <span>Sample request FR-0142</span>
         </div>
       </div>
-      <ol className="tracker-steps">
+      <ol className="slip-steps" aria-label="Sample request progress">
         {SAMPLE_STEPS.map((label, i) => {
           const state = i < current ? 'done' : i === current ? 'active' : 'todo';
           return (
             <li key={label} className={`is-${state}`}>
-              <span className="tracker-dot">{state === 'done' ? <Check aria-hidden="true" /> : null}</span>
+              <span className="slip-dot">{state === 'done' ? <Check aria-hidden="true" /> : null}</span>
               <span>{label}</span>
+              <span className="sr-only">{state === 'done' ? ' (done)' : state === 'active' ? ' (current step)' : ''}</span>
             </li>
           );
         })}
       </ol>
-      <div className="tracker-bar">
-        <motion.span initial={false} animate={{ width: `${((current + 1) / SAMPLE_STEPS.length) * 100}%` }} transition={{ duration: allowed ? 0.6 : 0, ease }} />
-      </div>
+      <AnimatePresence>
+        {stamped && (
+          <motion.span
+            className="slip-stamp"
+            aria-hidden="true"
+            initial={allowed ? { opacity: 0, scale: 1.9, rotate: -16 } : false}
+            animate={{ opacity: 1, scale: 1, rotate: -8 }}
+            transition={{ duration: 0.32, ease: [0.3, 1.5, 0.5, 1], delay: 0.35 }}
+          >
+            Ready for Pickup
+          </motion.span>
+        )}
+      </AnimatePresence>
     </div>
   );
 }
 
 function HeroVisual({ paused, allowed }) {
-  const enter = useEntrance(allowed);
-  // Floating cards bob for three cycles, then rest. Paused on hover or focus.
-  const bob = (amount, duration, delay = 0) => (allowed && !paused ? {
-    animate: { y: [0, -amount, 0] },
-    transition: { duration, repeat: 2, ease: 'easeInOut', delay },
-  } : { animate: { y: 0 } });
   return (
-    <motion.div className="hero-visual" {...(allowed ? { initial: { opacity: 0, scale: 0.97 }, animate: { opacity: 1, scale: 1 }, transition: { duration: 0.9, ease, delay: 0.15 } } : {})}>
-      <PhotoSlot name="hero" className="hero-photo" />
-      <motion.div className="hero-float hero-float-tracker" {...enter(0.55)}>
-        <motion.div {...bob(8, 6)}><SampleTrackerCard paused={paused} allowed={allowed} /></motion.div>
+    <div className="hero-visual">
+      <motion.div {...(allowed ? { initial: { opacity: 0, scale: 0.97 }, animate: { opacity: 1, scale: 1 }, transition: { duration: 0.9, ease, delay: 0.1 } } : {})}>
+        <PhotoSlot name="hero" className="hero-photo" />
       </motion.div>
-      <motion.div className="hero-float hero-float-verified" {...enter(0.75)}>
-        <motion.div className="float-card verified-card" {...bob(6, 5, 0.8)}>
-          <span className="verified-seal"><BadgeCheck aria-hidden="true" /></span>
-          <div><strong>Record verified</strong><span>Features unlocked</span></div>
-        </motion.div>
+      <motion.div
+        className="hero-slip"
+        {...(allowed ? { initial: { opacity: 0, y: 40, rotate: 3 }, animate: { opacity: 1, y: 0, rotate: -1.5 }, transition: { duration: 0.8, ease, delay: 0.45 } } : {})}
+      >
+        <RequestSlip paused={paused} allowed={allowed} />
       </motion.div>
-      <motion.div className="hero-float hero-float-date" {...enter(0.95)}>
-        <motion.div className="float-chip" {...bob(5, 4.5, 1.6)}>
-          <CalendarCheck aria-hidden="true" /> Estimated ready: Thu, Dec 10
-        </motion.div>
-      </motion.div>
-    </motion.div>
+    </div>
   );
 }
 
@@ -163,24 +159,25 @@ export function Landing({ navigate }) {
       <main id="main">
         <section className="hero" aria-labelledby="hero-title" {...pauseHandlers}>
           <div className="hero-copy">
-            <motion.p className="hero-eyebrow" {...enter(0)}>
-              <span aria-hidden="true" /> For alumni and graduating students
-            </motion.p>
-            <motion.h1 id="hero-title" {...enter(0.08)}>
-              Your school records, <RotatingWord paused={paused} allowed={allowed} />
+            <motion.h1 id="hero-title" {...enter(0)}>
+              Request your transcript online and know when it’s ready.
             </motion.h1>
-            <motion.p className="hero-lead" {...enter(0.16)}>
-              Verify your record once with the Registrar / Alumni Office. Then request your transcript or certificate and follow every step online, without lining up just to ask.
+            <motion.p className="hero-lead" {...enter(0.08)}>
+              For alumni and graduating students. Verify your record with the Registrar / Alumni Office once, then request a Transcript of Records or Certificate of Graduation and follow it until it’s ready for pickup.
             </motion.p>
-            <motion.div className="hero-ctas" {...enter(0.24)}>
+            <motion.div className="hero-ctas" {...enter(0.16)}>
               <button type="button" className="btn-primary btn-lg" onClick={() => navigate('register')}>
-                Create account <ArrowRight aria-hidden="true" />
+                <UserPlus aria-hidden="true" /> Create account
               </button>
               <button type="button" className="btn-ghost btn-lg" onClick={() => navigate('login')}>
-                <LogIn aria-hidden="true" /> I already have one
+                <LogIn aria-hidden="true" /> Log in
               </button>
             </motion.div>
-            <motion.ul className="hero-trust" {...enter(0.32)}>
+            <motion.p className="hero-track" {...enter(0.2)}>
+              Already sent a request?{' '}
+              <a href="#/login" onClick={(event) => { event.preventDefault(); trackRequest(navigate); }}>Log in to track it</a>
+            </motion.p>
+            <motion.ul className="hero-trust" {...enter(0.24)}>
               <li><ShieldCheck aria-hidden="true" /> Private by design</li>
               <li><BadgeCheck aria-hidden="true" /> Three ways to verify</li>
               <li><Clock aria-hidden="true" /> Track every request</li>
@@ -188,6 +185,7 @@ export function Landing({ navigate }) {
           </div>
           <HeroVisual paused={paused} allowed={allowed} />
         </section>
+        <LandingSections navigate={navigate} />
       </main>
 
       <footer className="landing-footer">

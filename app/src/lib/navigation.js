@@ -13,7 +13,7 @@ export function useHashRoute() {
 }
 
 export const USER_PAGES = [
-  { key: 'overview', label: 'Overview', subtitle: 'Your record, requests and office notices at a glance.' },
+  { key: 'overview', label: 'Overview' },
   { key: 'record', label: 'My record', subtitle: 'The details Staff use to verify you.' },
   { key: 'requests', label: 'My requests', subtitle: 'Request files and follow every request you have made.' },
   { key: 'account', label: 'Account', subtitle: 'Your sign-in details, your data rights, and account requests.' }

@@ -2066,13 +2066,28 @@ const CLOSURE_SELECT = `
   left join public.users au on au.id = c.created_by left join public.user_profiles ap on ap.user_id = c.created_by
   left join public.users eu on eu.id = c.updated_by left join public.user_profiles ep on ep.user_id = c.updated_by`;
 
+// Public, read-only (landing page): office hours, the next published closures, processing time and fees.
+// No login needed, so it returns settings and closure dates only: no notes, authors or personal data.
+app.get('/api/public/office-info', requireDb, async (_req, res, next) => {
+  try {
+    const settings = await getSettings();
+    const today = officeToday(settings);
+    const result = await pool.query("select title, start_date, end_date, full_day, kind, open_time, close_time from public.office_closure_days where status = 'published' and end_date >= $1 order by start_date limit 5", [today]);
+    res.json({
+      today, timeZone: settings.time_zone, officeHours: settings.office_hours, processingDays: Number(settings.processing_days) || 10,
+      fees: { transcript: feePerCopy(settings, 'transcript'), certificate_of_graduation: feePerCopy(settings, 'certificate_of_graduation') },
+      closures: result.rows.map((row) => { const { id, details, ...view } = closureView(row); return view; })
+    });
+  } catch (error) { next(error); }
+});
+
 // Users: current and upcoming published closures, plus office hours.
 app.get('/api/closure-days', requireDb, requireAuth, async (_req, res, next) => {
   try {
     const settings = await getSettings();
     const today = officeToday(settings);
     const result = await pool.query("select * from public.office_closure_days where status = 'published' and end_date >= $1 order by start_date limit 100", [today]);
-    res.json({ today, officeHours: settings.office_hours, closures: result.rows.map((row) => closureView(row)) });
+    res.json({ today, timeZone: settings.time_zone, officeHours: settings.office_hours, closures: result.rows.map((row) => closureView(row)) });
   } catch (error) { next(error); }
 });
 

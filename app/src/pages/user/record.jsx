@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { Check } from 'lucide-react';
 import { Pill } from '../../components/ui.jsx';
 import { api, post, sendDocument } from '../../lib/api.js';
 import { METHOD_LABELS, formatDate, formatBytes, recordRows, EMPTY_RECORD, WIZARD_STEPS, REQUIRED_RECORD_FIELDS, USER_FEATURES, AVAILABLE_FEATURES } from '../../lib/format.js';
@@ -140,11 +141,18 @@ export function RecordWizard({ user, state, reload, setMessage }) {
       {!identityLocked && (
         <>
           <ol className="wizard-steps" aria-label="Record steps">
-            {WIZARD_STEPS.map((item, index) => (
-              <li key={item.key}>
-                <button type="button" aria-current={index === step ? 'step' : undefined} onClick={() => goTo(index)}>{item.label}</button>
-              </li>
-            ))}
+            {WIZARD_STEPS.map((item, index) => {
+              // Finished: every required field filled (steps with none count once visited past). The last step is never "finished" here.
+              const done = item.required && index !== step && (item.required.length ? item.required.every((key) => String(form[key] || '').trim()) : index < step);
+              return (
+                <li key={item.key} className={done ? 'is-done' : undefined}>
+                  <button type="button" aria-current={index === step ? 'step' : undefined} onClick={() => goTo(index)}>
+                    <span className="wizard-step-mark" aria-hidden="true">{done ? <Check /> : index + 1}</span>
+                    <span className="wizard-step-label">{item.label}</span>{done && <span className="sr-only"> (finished)</span>}
+                  </button>
+                </li>
+              );
+            })}
           </ol>
           <p className="muted small" id="record-meter-label">{requiredDone} of {REQUIRED_RECORD_FIELDS.length} required fields filled in. Fields marked <span className="required">*</span> are required.</p>
           <div className="wizard-meter" role="progressbar" aria-labelledby="record-meter-label" aria-valuemin={0} aria-valuemax={REQUIRED_RECORD_FIELDS.length} aria-valuenow={requiredDone}>
@@ -279,7 +287,7 @@ export function DocumentsSection({ setMessage }) {
   );
 }
 
-export function RecordPrompt({ content, onAction }) {
+export function RecordPrompt({ content, onAction, children }) {
   if (!content) return null;
   return (
     <section className={`record-prompt record-prompt-${content.tone}`} aria-live="polite">
@@ -289,6 +297,7 @@ export function RecordPrompt({ content, onAction }) {
         {content.reason && <p className="prompt-reason"><strong>Staff feedback:</strong> {content.reason}</p>}
       </div>
       {content.action && <button type="button" onClick={onAction}>{content.action}</button>}
+      {children && <div className="record-prompt-extra">{children}</div>}
     </section>
   );
 }
@@ -302,7 +311,6 @@ export function RecordPromptDialog({ content, onAction, onClose }) {
   if (!content) return null;
   return (
     <dialog ref={ref} className="prompt-dialog" aria-labelledby="record-prompt-title" onClose={onClose}>
-      <p className="eyebrow">YOUR RECORD</p>
       <h2 id="record-prompt-title">{content.title}</h2>
       <p>{content.body}</p>
       {content.reason && <p className="prompt-reason"><strong>Staff feedback:</strong> {content.reason}</p>}
