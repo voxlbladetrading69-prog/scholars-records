@@ -5,6 +5,7 @@ import { ROLE_LABELS } from './lib/format.js';
 import { useHashRoute, USER_PAGES, navGroupsFor } from './lib/navigation.js';
 import { VerifyPage, ResetPasswordPage, ConfirmEmailPage, AuthPage, MfaCard, PrivacyNotice } from './pages/public.jsx';
 import { Landing } from './pages/landing.jsx';
+import { AppShell } from './components/AppShell.jsx';
 import { StaffPage } from './pages/staff/index.jsx';
 import { UserArea } from './pages/user/overview.jsx';
 
@@ -148,32 +149,15 @@ export function App() {
 
   return (
     <>
-      <a className="skip-link" href="#main">Skip to content</a>
-      <AppHeader user={user} onLogout={logout} menuOpen={menuOpen} onToggleMenu={() => setMenuOpen((open) => !open)} emailMode={emailMode} />
-      <div className="app-body">
-        <nav id="side-nav" className={`side-nav${menuOpen ? ' open' : ''}`} aria-label="Main">
-          {groups.map((group) => (
-            <div className="nav-group" key={group.title}>
-              {groups.length > 1 && <h2>{group.title}</h2>}
-              <ul>
-                {group.pages.map((item) => (
-                  <li key={item.key}><a className="nav-link" href={`#/${item.key}`} aria-current={item.key === current.key ? 'page' : undefined}>{item.label}</a></li>
-                ))}
-              </ul>
-            </div>
-          ))}
-        </nav>
-        <main id="main" className="content">
-          <div className="page-head">
-            <h1 id="page-title" tabIndex={-1}>{title}</h1>
-            {isUserPage || current.key === 'staff/access' ? <p className="subtitle">{current.subtitle}</p> : null}
-          </div>
-          {isUserPage
-            ? <UserArea user={user} page={current.key} navigate={navigate} setMessage={setMessage} showLoginPrompt={justLoggedIn} onLoginPromptShown={() => setJustLoggedIn(false)} />
-            : <div className="staff-page"><StaffPage page={current.key} user={user} setUser={setUser} setMessage={setMessage} /></div>}
-        </main>
-      </div>
-      <AppFooter />
+      <AppShell user={user} groups={groups} current={current} menuOpen={menuOpen} setMenuOpen={setMenuOpen} onLogout={logout} emailMode={emailMode} footer={<AppFooter />}>
+        <div className="page-head">
+          <h1 id="page-title" tabIndex={-1}>{title}</h1>
+          {isUserPage || current.key === 'staff/access' ? <p className="subtitle">{current.subtitle}</p> : null}
+        </div>
+        {isUserPage
+          ? <UserArea user={user} page={current.key} navigate={navigate} setMessage={setMessage} showLoginPrompt={justLoggedIn} onLoginPromptShown={() => setJustLoggedIn(false)} />
+          : <div className="staff-page"><StaffPage page={current.key} user={user} setUser={setUser} setMessage={setMessage} /></div>}
+      </AppShell>
       {toast}
     </>
   );

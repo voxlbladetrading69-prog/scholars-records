@@ -6,6 +6,15 @@
     <meta name="theme-color" content="#7A1F2B" />
     <meta name="description" content="Scholars Records: the records and verification portal of the Registrar / Alumni Office." />
     <title>Scholars Records</title>
+    <script>
+      /* Set the saved look (Classic / Vivid) before the first paint. See lib/theme.js. */
+      (function () {
+        var t = null;
+        try { t = localStorage.getItem('sr-theme'); } catch (e) {}
+        if (t !== 'classic' && t !== 'vivid') t = matchMedia('(prefers-reduced-motion: reduce)').matches ? 'classic' : 'vivid';
+        document.documentElement.setAttribute('data-theme', t);
+      })();
+    </script>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght@0,9..144,500;0,9..144,600;0,9..144,700;1,9..144,500;1,9..144,600&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" />

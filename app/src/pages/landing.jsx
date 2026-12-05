@@ -1,29 +1,38 @@
 import React, { useEffect, useState } from 'react';
-import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
+import { AnimatePresence, motion } from 'motion/react';
 import { ArrowRight, BadgeCheck, CalendarCheck, Check, Clock, FileText, LogIn, ShieldCheck } from 'lucide-react';
 import { LedgerBackground } from '../components/LedgerBackground.jsx';
 import { PhotoSlot } from '../components/PhotoSlot.jsx';
+import { ThemeSwitch } from '../components/ThemeSwitch.jsx';
+import { useMotionAllowed } from '../lib/theme.js';
 import '../landing.css';
 
+// The hero word plays through once and settles back on the first word.
 const ROTATING_WORDS = ['verified.', 'requested.', 'tracked.', 'ready for pickup.'];
-// Fictional sample request for the hero card. Never real data.
+// Fictional sample request for the hero card. Never real data. Plays once and holds on "Ready for pickup".
 const SAMPLE_STEPS = ['Submitted', 'Processing', 'Ready for pickup', 'Picked up'];
+const SAMPLE_FINAL_STEP = 2;
 
 const ease = [0.22, 1, 0.36, 1];
-const rise = (delay = 0) => ({
-  initial: { opacity: 0, y: 18 },
-  animate: { opacity: 1, y: 0 },
-  transition: { duration: 0.7, ease, delay },
-});
 
-function useCycle(length, ms, enabled = true) {
+/**
+ * Steps an index from 0 up to `last` once, every `ms`, unless paused or motion is off.
+ * Returns `restingIndex` when motion is not allowed.
+ */
+function usePlayOnce(last, ms, { paused, allowed, restingIndex }) {
   const [index, setIndex] = useState(0);
   useEffect(() => {
-    if (!enabled) return undefined;
-    const timer = setInterval(() => setIndex((i) => (i + 1) % length), ms);
-    return () => clearInterval(timer);
-  }, [length, ms, enabled]);
-  return index;
+    if (!allowed || paused || index >= last) return undefined;
+    const timer = setTimeout(() => setIndex((i) => i + 1), ms);
+    return () => clearTimeout(timer);
+  }, [index, last, ms, paused, allowed]);
+  return allowed ? index : restingIndex;
+}
+
+function useEntrance(allowed) {
+  return (delay = 0) => (allowed
+    ? { initial: { opacity: 0, y: 18 }, animate: { opacity: 1, y: 0 }, transition: { duration: 0.7, ease, delay } }
+    : { initial: false });
 }
 
 function LandingNav({ navigate }) {
@@ -40,45 +49,45 @@ function LandingNav({ navigate }) {
         <span className="wordmark-mark" aria-hidden="true">SR</span>
         <span>Scholars Records</span>
       </a>
-      <nav className="landing-nav-actions" aria-label="Account">
+      <div className="landing-nav-actions">
+        <ThemeSwitch compact />
         <button type="button" className="btn-ghost" onClick={() => navigate('login')}>
           <LogIn aria-hidden="true" /> Log in
         </button>
         <button type="button" className="btn-primary" onClick={() => navigate('register')}>
           Create account <ArrowRight aria-hidden="true" />
         </button>
-      </nav>
+      </div>
     </header>
   );
 }
 
-function RotatingWord() {
-  const reduce = useReducedMotion();
-  const index = useCycle(ROTATING_WORDS.length, 2600, !reduce);
+function RotatingWord({ paused, allowed }) {
+  // Index runs 0..length; the final step wraps back to the first word, where it stays.
+  const step = usePlayOnce(ROTATING_WORDS.length, 2600, { paused, allowed, restingIndex: 0 });
+  const word = ROTATING_WORDS[step % ROTATING_WORDS.length];
   return (
     <span className="rotating-word">
       {/* Screen readers get one stable sentence instead of a changing word. */}
       <span className="sr-only">verified, requested and tracked online.</span>
-      <AnimatePresence mode="wait" initial={false}>
+      <AnimatePresence mode="popLayout" initial={false}>
         <motion.em
-          key={ROTATING_WORDS[index]}
+          key={word + step}
           aria-hidden="true"
-          initial={{ opacity: 0, y: '0.45em', filter: 'blur(6px)' }}
+          initial={allowed ? { opacity: 0, y: '0.4em', filter: 'blur(6px)' } : false}
           animate={{ opacity: 1, y: 0, filter: 'blur(0px)' }}
-          exit={{ opacity: 0, y: '-0.45em', filter: 'blur(6px)' }}
-          transition={{ duration: 0.45, ease }}
+          exit={{ opacity: 0, y: '-0.35em', filter: 'blur(4px)', transition: { duration: 0.25, ease: 'easeIn' } }}
+          transition={{ duration: 0.4, ease, delay: 0.05 }}
         >
-          {ROTATING_WORDS[index]}
+          {word}
         </motion.em>
       </AnimatePresence>
     </span>
   );
 }
 
-function SampleTrackerCard() {
-  const reduce = useReducedMotion();
-  const step = useCycle(SAMPLE_STEPS.length, 2200, !reduce);
-  const current = reduce ? 1 : step;
+function SampleTrackerCard({ paused, allowed }) {
+  const current = usePlayOnce(SAMPLE_FINAL_STEP, 2000, { paused, allowed, restingIndex: SAMPLE_FINAL_STEP });
   return (
     <div className="float-card tracker-card">
       <div className="tracker-head">
@@ -99,30 +108,33 @@ function SampleTrackerCard() {
           );
         })}
       </ol>
-      <div className="tracker-bar"><motion.span animate={{ width: `${((current + 1) / SAMPLE_STEPS.length) * 100}%` }} transition={{ duration: 0.6, ease }} /></div>
+      <div className="tracker-bar">
+        <motion.span initial={false} animate={{ width: `${((current + 1) / SAMPLE_STEPS.length) * 100}%` }} transition={{ duration: allowed ? 0.6 : 0, ease }} />
+      </div>
     </div>
   );
 }
 
-function HeroVisual() {
-  const reduce = useReducedMotion();
-  const bob = (amount, duration, delay = 0) => (reduce ? {} : {
+function HeroVisual({ paused, allowed }) {
+  const enter = useEntrance(allowed);
+  // Floating cards bob for three cycles, then rest. Paused on hover or focus.
+  const bob = (amount, duration, delay = 0) => (allowed && !paused ? {
     animate: { y: [0, -amount, 0] },
-    transition: { duration, repeat: Infinity, ease: 'easeInOut', delay },
-  });
+    transition: { duration, repeat: 2, ease: 'easeInOut', delay },
+  } : { animate: { y: 0 } });
   return (
-    <motion.div className="hero-visual" initial={{ opacity: 0, scale: 0.97 }} animate={{ opacity: 1, scale: 1 }} transition={{ duration: 0.9, ease, delay: 0.15 }}>
+    <motion.div className="hero-visual" {...(allowed ? { initial: { opacity: 0, scale: 0.97 }, animate: { opacity: 1, scale: 1 }, transition: { duration: 0.9, ease, delay: 0.15 } } : {})}>
       <PhotoSlot name="hero" className="hero-photo" />
-      <motion.div className="hero-float hero-float-tracker" {...rise(0.55)}>
-        <motion.div {...bob(8, 6)}><SampleTrackerCard /></motion.div>
+      <motion.div className="hero-float hero-float-tracker" {...enter(0.55)}>
+        <motion.div {...bob(8, 6)}><SampleTrackerCard paused={paused} allowed={allowed} /></motion.div>
       </motion.div>
-      <motion.div className="hero-float hero-float-verified" {...rise(0.75)}>
+      <motion.div className="hero-float hero-float-verified" {...enter(0.75)}>
         <motion.div className="float-card verified-card" {...bob(6, 5, 0.8)}>
           <span className="verified-seal"><BadgeCheck aria-hidden="true" /></span>
           <div><strong>Record verified</strong><span>Features unlocked</span></div>
         </motion.div>
       </motion.div>
-      <motion.div className="hero-float hero-float-date" {...rise(0.95)}>
+      <motion.div className="hero-float hero-float-date" {...enter(0.95)}>
         <motion.div className="float-chip" {...bob(5, 4.5, 1.6)}>
           <CalendarCheck aria-hidden="true" /> Estimated ready: Thu, Dec 10
         </motion.div>
@@ -132,6 +144,16 @@ function HeroVisual() {
 }
 
 export function Landing({ navigate }) {
+  const allowed = useMotionAllowed();
+  const [paused, setPaused] = useState(false);
+  const enter = useEntrance(allowed);
+  // Anything moving in the hero stops while the pointer or keyboard focus is inside it.
+  const pauseHandlers = {
+    onMouseEnter: () => setPaused(true),
+    onMouseLeave: () => setPaused(false),
+    onFocus: () => setPaused(true),
+    onBlur: (event) => { if (!event.currentTarget.contains(event.relatedTarget)) setPaused(false); },
+  };
   return (
     <div className="landing-page">
       <LedgerBackground />
@@ -139,32 +161,32 @@ export function Landing({ navigate }) {
       <LandingNav navigate={navigate} />
 
       <main id="main">
-        <section className="hero" aria-labelledby="hero-title">
+        <section className="hero" aria-labelledby="hero-title" {...pauseHandlers}>
           <div className="hero-copy">
-            <motion.p className="hero-eyebrow" {...rise(0)}>
+            <motion.p className="hero-eyebrow" {...enter(0)}>
               <span aria-hidden="true" /> For alumni and graduating students
             </motion.p>
-            <motion.h1 id="hero-title" {...rise(0.08)}>
-              Your school records, <RotatingWord />
+            <motion.h1 id="hero-title" {...enter(0.08)}>
+              Your school records, <RotatingWord paused={paused} allowed={allowed} />
             </motion.h1>
-            <motion.p className="hero-lead" {...rise(0.16)}>
+            <motion.p className="hero-lead" {...enter(0.16)}>
               Verify your record once with the Registrar / Alumni Office. Then request your transcript or certificate and follow every step online, without lining up just to ask.
             </motion.p>
-            <motion.div className="hero-ctas" {...rise(0.24)}>
+            <motion.div className="hero-ctas" {...enter(0.24)}>
               <button type="button" className="btn-primary btn-lg" onClick={() => navigate('register')}>
-                Create your account <ArrowRight aria-hidden="true" />
+                Create account <ArrowRight aria-hidden="true" />
               </button>
               <button type="button" className="btn-ghost btn-lg" onClick={() => navigate('login')}>
                 <LogIn aria-hidden="true" /> I already have one
               </button>
             </motion.div>
-            <motion.ul className="hero-trust" {...rise(0.32)}>
+            <motion.ul className="hero-trust" {...enter(0.32)}>
               <li><ShieldCheck aria-hidden="true" /> Private by design</li>
               <li><BadgeCheck aria-hidden="true" /> Three ways to verify</li>
               <li><Clock aria-hidden="true" /> Track every request</li>
             </motion.ul>
           </div>
-          <HeroVisual />
+          <HeroVisual paused={paused} allowed={allowed} />
         </section>
       </main>
 

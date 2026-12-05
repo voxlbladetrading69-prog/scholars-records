@@ -199,6 +199,18 @@ Plan, decisions and photo list: `UI Redesign Brief.md` (demo due December 12). U
 - **Not yet checked:** the signed-in User and Staff screens with the new fonts (the live database has no test accounts; use the throwaway local database next time).
 - **Build note:** the bundle is now over 500 kB, so plan code splitting for the polish day.
 
+## UI redesign, day 2 (December 5)
+
+Plan revised to use the design skills at every step (`UI Redesign Brief.md`, section 7). Direction and critique: `design-system/scholars-records/day2-direction.md`.
+
+- **Skills used:** `ui-ux-pro-max` (design system, typography, landing and UX guideline searches), `design-critique` (landing hero), `design-system` (MASTER.md), `frontend-design` (app shell).
+- **Decisions (user, December 5):** keep maroon + gold and Fraunces + Plus Jakarta Sans; **two user-selectable looks, Classic and Vivid**, saved in the browser only (`localStorage` key `sr-theme`; default Vivid, or Classic when the device asks for reduced motion). Documented in `MASTER.md`, "Themes".
+- **Theme system:** pre-paint script in `index.html`, `lib/theme.js` (`useTheme`, `useMotionAllowed`), theme tokens in `styles.css`, `ThemeSwitch` (radio group, 44px tap areas) on the landing nav, auth page and app sidebar.
+- **Critique fixes:** hero motion plays once and pauses on hover/focus; Classic stops all motion (pause control for WCAG 2.2.2); rotating word crossfades (no empty line); "Estimated ready" chip no longer looks like a button; same "Create account" label; 13px minimum in cards; 44px footer link.
+- **Signed-in shell (`components/AppShell.jsx`, `shell.css`):** desktop sidebar whose active page is a "folder tab" joined to the white content sheet; phones get a top bar, a drawer (Escape closes) and a bottom tab bar (first four pages). Calm ledger background. Checked as demo User at desktop and 375px, in both looks.
+- **Local test setup for UI checks:** `app/scripts/local-test-api.mjs` (launch config `local-test-api`, port 4100) runs the API against a throwaway local Postgres on port 5433 with storage off and email simulated; the client is `web-local-test-api` (port 5174). The embedded Postgres runner lives outside the repo; it must create the `anon`, `authenticated` and `service_role` roles before the migrations. `seed-demo.mjs` stops at the first document upload when storage is off, after creating the demo Staff and the first Users.
+- **Not done yet:** shared drawer/modal/timeline/empty-state components (built on days 4–5 with the screens that use them); Staff screens not yet checked in the new shell.
+
 ## Deferred (decided December 4; do before handling real alumni data at scale)
 
 - **Own email domain:** Gmail SMTP works, but a school or own domain (with SPF/DKIM) would keep messages out of spam and look more official.

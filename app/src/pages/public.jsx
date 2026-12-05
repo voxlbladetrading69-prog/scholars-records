@@ -1,6 +1,7 @@
 import { ArrowLeft, BadgeCheck } from 'lucide-react';
 import { LedgerBackground } from '../components/LedgerBackground.jsx';
 import { PhotoSlot } from '../components/PhotoSlot.jsx';
+import { ThemeSwitch } from '../components/ThemeSwitch.jsx';
 import '../landing.css';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Wordmark } from '../components/ui.jsx';
@@ -271,9 +272,12 @@ export function AuthPage({ mode, onAuth, setMessage, navigate }) {
     <div className="auth-page">
       <LedgerBackground variant="calm" />
       <div className="auth-page-form">
-        <a className="auth-back" href="/" onClick={(event) => { event.preventDefault(); navigate(''); }}>
-          <ArrowLeft aria-hidden="true" /> Back to home
-        </a>
+        <div className="auth-top">
+          <a className="auth-back" href="/" onClick={(event) => { event.preventDefault(); navigate(''); }}>
+            <ArrowLeft aria-hidden="true" /> Back to home
+          </a>
+          <ThemeSwitch compact />
+        </div>
         <Wordmark />
         <AuthCard key={mode} initialMode={mode} onAuth={onAuth} setMessage={setMessage} />
         <DevOutbox />

@@ -1,11 +1,12 @@
 import React, { useEffect, useRef } from 'react';
+import { useMotionAllowed } from '../lib/theme.js';
 
 /*
  * "Ledger" background: ruled lines with dot marks, like a page of a records book.
  * - Pointer: a soft lens bulges the lines around it; nearby dots grow and warm from maroon to gold.
  * - Click / tap (variant "full" only): a "stamp" ripple travels outward through the lines.
  * - Idle: the lines breathe very slightly.
- * Pauses while the tab is hidden; draws one still frame under prefers-reduced-motion.
+ * Pauses while the tab is hidden. In the Classic look, or under prefers-reduced-motion, it draws one still frame.
  * Sits behind the page (fixed, pointer-events: none), so it never blocks clicks.
  */
 const MAROON = [122, 31, 43];
@@ -14,11 +15,12 @@ const mix = (t) => MAROON.map((c, i) => Math.round(c + (GOLD[i] - c) * t)).join(
 
 export function LedgerBackground({ variant = 'full' }) {
   const canvasRef = useRef(null);
+  const still = !useMotionAllowed();
 
   useEffect(() => {
     const canvas = canvasRef.current;
     const ctx = canvas.getContext('2d');
-    const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const reduce = still;
     const coarse = matchMedia('(pointer: coarse)').matches;
     const calm = variant === 'calm';
 
@@ -130,8 +132,10 @@ export function LedgerBackground({ variant = 'full' }) {
     resize();
     start();
     window.addEventListener('resize', resize);
-    window.addEventListener('pointermove', onMove, { passive: true });
-    window.addEventListener('pointerdown', onDown, { passive: true });
+    if (!still) {
+      window.addEventListener('pointermove', onMove, { passive: true });
+      window.addEventListener('pointerdown', onDown, { passive: true });
+    }
     document.documentElement.addEventListener('pointerleave', onLeave);
     document.addEventListener('visibilitychange', start);
     return () => {
@@ -142,7 +146,7 @@ export function LedgerBackground({ variant = 'full' }) {
       document.documentElement.removeEventListener('pointerleave', onLeave);
       document.removeEventListener('visibilitychange', start);
     };
-  }, [variant]);
+  }, [variant, still]);
 
   return (
     <div className={`ledger-bg ledger-bg-${variant}`} aria-hidden="true">

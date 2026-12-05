@@ -1,6 +1,6 @@
 # UI Redesign Brief — Scholars Records
 
-Status: **direction agreed, waiting on photos and a go-ahead.** Nothing in the app has been changed yet.
+Status: **day 1 built (commit `2ad2890`); plan revised December 5 to use the design skills at every step (section 7).** Photos pending.
 Demo deadline: **Saturday, December 12, 2026** (7 days from December 5).
 
 Goal: a light, ergonomic, visually rich UI with **SugboNow-level motion and "specialness"** and an **iSkolar-style living background**, without changing what the app does or loosening any privacy rule in `Final Draft.md`.
@@ -119,21 +119,43 @@ All photos must be yours or used with permission. **No visible school name, seal
 - Put them in a folder `photos/` at the project root. I will crop them and convert them to WebP/AVIF in the sizes the app needs. The raw folder stays out of git.
 - **If no photos arrive by day 3**, I use illustrated/abstract artwork instead so the demo is not blocked.
 
-## 7. Seven-day plan
+## 7. Seven-day plan (built around the design skills)
 
-| Day | Date | Work |
+Same approach as agreed in the earlier chat: **design system first, then screen by screen, then review and polish**, with a skill at every step. Day 1's code work is done, but it was built without the skills, so day 2 starts by checking it against them.
+
+### The skills and what each one is for
+
+| Skill | Used for | Status |
 |---|---|---|
-| 1 | Sat Dec 5 – Sun Dec 6 | Hero mockup for your approval (static page in the browser), new tokens and fonts. Split `main.jsx` into files; tests still pass. |
-| 2 | Mon Dec 7 | Router, app shell, base components, icons, animated background. |
-| 3 | Tue Dec 8 | Landing page, all sections and motion. Photos added if available. |
-| 4 | Wed Dec 9 | Auth pages, User dashboard, record wizard. |
-| 5 | Thu Dec 10 | My Requests, file request form, settings, empty/loading states. |
-| 6 | Fri Dec 11 | Staff and Super Admin screens. Mobile check, accessibility audit, e2e tests, deploy to Vercel. |
-| — | Sat Dec 12 | **Demo.** Morning buffer for fixes. |
+| `ui-ux-pro-max` (`.claude/skills/`, Python search tool) | Generating the design system (`--design-system --persist`, with `--motion`, `--variance` and `--density` settings), per-page overrides (`--page`), and lookups for styles, palettes, font pairings, landing patterns, UX guidelines and React advice | Ready, checked December 5 |
+| `frontend-design` | Making each screen look intentional, not templated: typography, layout, spacing, hierarchy | Ready |
+| `design:design-system` | Writing up the tokens and components and checking them for consistency (`design-system/scholars-records/MASTER.md`) | Ready |
+| `ui-design-review:ui-compare` | Comparing our screens with how real products solve the same thing (landing, sign-up, dashboards, empty states) | Ready (works without the optional UXKIN connection) |
+| `design:ux-copy` | Button labels, empty states, error and confirmation messages | Ready |
+| `ui-design-review:ui-review` | A senior-designer review of rendered screens on phone and desktop, ranked by importance | Ready |
+| `ui-design-review:ui-polish` | Fixing the review findings you pick, in our style, and checking the result | Ready |
+| `design:accessibility-review` | WCAG 2.1 AA audit: contrast, keyboard use, focus, tap targets, screen readers | Ready |
+| `design:design-critique` | A quick critique of a direction before building on it | Ready |
+| Axe Accessibility (Deque) | Automated accessibility scan, fix and re-check | **Not installed.** `design:accessibility-review` covers this unless you add Axe. |
 
-If we fall behind, Staff screens get only the shared token/component refresh (they still look consistent), and the landing page and User flow keep priority, since those are what a demo shows.
+**Rule:** a screen is not done until it has (1) been built from the design system, (2) passed a `ui-review` on phone and desktop, and (3) had its important findings fixed.
 
-Every day ends with a deploy you can preview on Vercel.
+### Day by day
+
+| Day | Date | Design-system / skill work | Build work |
+|---|---|---|---|
+| 1 | Sat Dec 5 | — (done without skills, see above) | `main.jsx` split, new tokens and fonts, landing hero, log in / create account page. **Done, commit `2ad2890`.** |
+| 2 | Sun Dec 6 | **Design system pass.** `ui-ux-pro-max --design-system --persist` for an "official records portal: trustworthy, calm, light, with expressive motion on public pages", then compare it with our day-1 choices (fonts, palette, radii, motion) and adjust where it argues convincingly. `design-critique` on the landing hero. `design:design-system` writes up MASTER.md: tokens plus the component list. **You approve the direction before day 3.** | Apply the agreed changes to the tokens. Build the base components (buttons, inputs, cards, chips, tabs, drawer, modal, toast, stepper, timeline, skeleton, empty state) and the signed-in app shell (sidebar, phone bottom bar, calm ledger background). |
+| 3 | Mon Dec 7 | `ui-ux-pro-max --domain landing` and `--domain ux` for section patterns and motion rules; `ui-compare` on the landing page; `ux-copy` for the section text and FAQ. | All landing sections (problem → fix cards, how it works, service cards, verification paths, interactive tracker, privacy, marquee, office hours, FAQ, final CTA) + small public read-only endpoint for office hours and fees. |
+| 4 | Tue Dec 8 | `ui-ux-pro-max --page dashboard` / `--page wizard` overrides; `ui-compare` for onboarding / sign-up and dashboards; `ux-copy` for the wizard and locked-feature prompts. Then `ui-review` on day 3 + day 4 screens. | User dashboard (stepper, quick actions, recent requests), record wizard, polished auth pages. Fix the important review findings. |
+| 5 | Wed Dec 9 | `ux-copy` for empty states, errors and confirmations; `ui-review` of the User flow end to end on phone and desktop; `ui-polish` on the findings you pick. | My Requests (list + detail drawer + timeline), file request form, account settings, loading / empty / error states. |
+| 6 | Thu Dec 10 | `ui-ux-pro-max --page staff-queue --density 7` (denser work mode); `ui-review` on Staff and Super Admin screens. | Staff and Super Admin screens on the shared components: summary cards, queue tables, detail drawers, settings panels. |
+| 7 | Fri Dec 11 | **Final review day.** `accessibility-review` on every page (WCAG AA); `ui-review` of the whole demo path; `ui-polish` on the remaining findings. Update MASTER.md. | Fixes, code splitting (bundle size), photos swapped in, e2e check on the local test database, deploy to Vercel. |
+| — | Sat Dec 12 | — | **Demo.** Morning buffer for fixes. |
+
+**If we fall behind:** Staff screens get the shared components only (still consistent) and one `ui-review` instead of a polish pass. The landing page and the User flow keep their full skill passes, since those are what a demo shows. The accessibility review on day 7 is never skipped.
+
+Each day ends with a deploy you can preview on Vercel, plus a short list of the review findings: what was fixed, and what is waiting for your choice.
 
 ## 8. Constraints that stay
 
