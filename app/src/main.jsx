@@ -1,4 +1,4 @@
-﻿import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import './styles.css';
 
@@ -95,6 +95,16 @@ function formatDay(value) {
   return new Date(year, month - 1, day).toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' });
 }
 
+/** Formats a date of birth (YYYY-MM-DD) as, for example, "March 14, 1999". */
+function formatBirthDate(value) {
+  if (!value || !/^\d{4}-\d{2}-\d{2}/.test(value)) return value || '';
+  const [year, month, day] = value.slice(0, 10).split('-').map(Number);
+  return new Date(year, month - 1, day).toLocaleDateString(undefined, { month: 'long', day: 'numeric', year: 'numeric' });
+}
+
+const ACCOUNT_STATUS_LABELS = { active: 'Active', suspended: 'Suspended', deactivated: 'Deactivated', pending_verification: 'Email not confirmed' };
+const accountStatusLabel = (status) => ACCOUNT_STATUS_LABELS[status] || String(status || '').replace(/_/g, ' ').replace(/^./, (c) => c.toUpperCase());
+
 function formatClock(value) {
   const [hours, minutes] = value.split(':').map(Number);
   return new Date(2000, 0, 1, hours, minutes).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
@@ -163,7 +173,6 @@ function AuthCard({ onAuth, setMessage }) {
       if (mode === 'login') {
         const data = await post('/auth/login', { email: form.email, password: form.password });
         onAuth(data.user);
-        setMessage('Welcome to Scholars Records.');
       } else if (mode === 'register') {
         const data = await post('/auth/register', form);
         // Registration never logs the person in: the email must be verified first.
@@ -189,33 +198,32 @@ function AuthCard({ onAuth, setMessage }) {
   }
 
   const titles = { login: 'Welcome back', register: 'Create your account', forgot: 'Reset your password' };
-  const buttons = { login: 'Log in', register: 'Create User account', forgot: 'Send reset link' };
+  const buttons = { login: 'Log in', register: 'Create account', forgot: 'Send reset link' };
 
   return (
     <section className="auth-card card">
-      <p className="eyebrow">{mode === 'forgot' ? 'ACCOUNT RECOVERY' : 'UNIFIED ACCESS'}</p>
       <h2>{titles[mode]}</h2>
       <p className="muted">
-        {mode === 'forgot'
-          ? (emailMode === 'simulated' ? 'In simulated mode, the reset link appears in the Dev Outbox.' : 'Enter your account email and we will send you a link to choose a new password.')
-          : 'One account for Users, Staff, and Super Admins. Public registration always starts as a User account.'}
+        {mode === 'forgot' && (emailMode === 'simulated' ? 'In simulated mode, the reset link appears in the Dev Outbox.' : 'Enter your account email and we will send you a link to choose a new password.')}
+        {mode === 'login' && 'Log in with the email and password you registered with.'}
+        {mode === 'register' && 'Start with your name and email. You will complete your record after you confirm your email.'}
       </p>
       <form onSubmit={submit} className="form">
         {mode === 'register' && (
           <div className="form-row">
-            <label>First name<input required value={form.firstName} onChange={update('firstName')} /></label>
-            <label>Last name<input required value={form.lastName} onChange={update('lastName')} /></label>
+            <label>First name<input required autoComplete="given-name" value={form.firstName} onChange={update('firstName')} /></label>
+            <label>Last name<input required autoComplete="family-name" value={form.lastName} onChange={update('lastName')} /></label>
           </div>
         )}
-        <label>Email<input type="email" required value={form.email} onChange={update('email')} /></label>
+        <label>Email<input type="email" autoComplete="email" required value={form.email} onChange={update('email')} /></label>
         {mode !== 'forgot' && (
           <label>Password
-            <input type="password" minLength={mode === 'register' ? 12 : undefined} required value={form.password} onChange={update('password')} />
-            {mode === 'register' && <small>Minimum 12 characters.</small>}
+            <input type="password" autoComplete={mode === 'register' ? 'new-password' : 'current-password'} minLength={mode === 'register' ? 12 : undefined} required value={form.password} onChange={update('password')} />
+            {mode === 'register' && <small>At least 12 characters. A short sentence is easy to remember.</small>}
           </label>
         )}
         {mode === 'register' && (
-          <label className="check"><input type="checkbox" required checked={form.consentAccepted} onChange={update('consentAccepted')} /> I agree to the privacy notice and terms.</label>
+          <label className="check"><input type="checkbox" required checked={form.consentAccepted} onChange={update('consentAccepted')} /> <span>I have read and agree to the <a href="/privacy" target="_blank" rel="noopener">privacy notice and terms of use</a> (opens in a new tab).</span></label>
         )}
         <button disabled={busy}>{busy ? 'Working…' : buttons[mode]}</button>
       </form>
@@ -287,9 +295,9 @@ function ProgressBar({ status }) {
   const reached = { not_started: 0, draft: 0, needs_correction: 1, rejected: 2, submitted: 1, under_review: 2, approved: 3 }[status] ?? 0;
   return (
     <div>
-      <div className="progress">
-        {steps.map((step, index) => <span key={step} className={index <= reached ? 'active' : ''}>{step}</span>)}
-      </div>
+      <ol className="progress" aria-label="Verification steps">
+        {steps.map((step, index) => <li key={step} className={index <= reached ? 'active' : ''}>{step}{index <= reached && <span className="sr-only"> (done)</span>}</li>)}
+      </ol>
       <p className="muted">Current status: <Pill tone={statusTone(status)}>{RECORD_STATUS_LABELS[status] || status}</Pill></p>
     </div>
   );
@@ -300,6 +308,14 @@ const EMPTY_RECORD = {
   studentAlumniId: '', academicStatus: '', collegeDepartmentProgram: '', yearAdmitted: '', graduationYear: '',
   mobileNumber: '', currentAddress: '', alternateEmail: '', verificationMethod: 'registrar_record_match', userMessage: ''
 };
+
+const WIZARD_STEPS = [
+  { key: 'personal', label: 'Personal details' },
+  { key: 'academic', label: 'Academic details' },
+  { key: 'contact', label: 'Contact details' },
+  { key: 'verify', label: 'Verify and submit' }
+];
+const REQUIRED_RECORD_FIELDS = ['firstName', 'lastName', 'dateOfBirth', 'studentAlumniId', 'academicStatus', 'collegeDepartmentProgram', 'graduationYear'];
 
 function RecordWizard({ user, state, reload, setMessage }) {
   // Prefill the name given at sign-up; any value already saved in the record replaces it.
@@ -322,7 +338,6 @@ function RecordWizard({ user, state, reload, setMessage }) {
   const underReview = ['submitted', 'under_review'].includes(status);
   const approved = status === 'approved';
   const identityLocked = underReview || approved;
-  const contactLocked = underReview;
 
   // Autosave the draft 1.5 seconds after the user stops typing (Final Draft, Section 6, Step 2).
   // Approved records keep an explicit "Save contact details" button instead.
@@ -350,24 +365,51 @@ function RecordWizard({ user, state, reload, setMessage }) {
     finally { setBusy(false); }
   }
 
-  async function submit(event) {
-    event.preventDefault();
+  async function submit() {
     setBusy(true);
     try { setMessage((await post('/records/me/submit', form)).message); await reload(); }
     catch (error) { setMessage(error.message); }
     finally { setBusy(false); }
   }
 
-  const field = (label, key, { type = 'text', required = false, locked = identityLocked } = {}) => (
-    <label>{label}{required && !locked && ' *'}
-      <input type={type} required={required && !locked} disabled={locked} value={form[key] || ''} onChange={update(key)} />
+  const [step, setStep] = useState(0);
+  const formRef = React.useRef(null);
+  const stepHeadingRef = React.useRef(null);
+  const lastStep = WIZARD_STEPS.length - 1;
+  const goTo = (index) => { setStep(index); requestAnimationFrame(() => stepHeadingRef.current?.focus()); };
+  function onFormSubmit(event) {
+    event.preventDefault();
+    if (step < lastStep) goTo(step + 1); // the browser has already checked this step's required fields
+    else submit();
+  }
+  const requiredDone = REQUIRED_RECORD_FIELDS.filter((key) => String(form[key] || '').trim()).length;
+
+  const field = (label, key, { type = 'text', required = false, autoComplete, hint } = {}) => (
+    <label>
+      <span>{label}{required && <span className="required" aria-hidden="true"> *</span>}</span>
+      <input type={type} required={required} autoComplete={autoComplete} value={form[key] || ''} onChange={update(key)} />
+      {hint && <small>{hint}</small>}
     </label>
+  );
+  const contactFields = (
+    <>
+      {field('Mobile number', 'mobileNumber', { type: 'tel', autoComplete: 'tel' })}
+      <label>Current address<textarea autoComplete="street-address" value={form.currentAddress || ''} onChange={update('currentAddress')} /></label>
+      {field('Alternate email', 'alternateEmail', { type: 'email', autoComplete: 'email', hint: 'Optional. A second address in case you lose access to your main one.' })}
+    </>
   );
 
   let heading = 'Complete your record';
   if (approved) heading = 'Your record';
   else if (underReview) heading = 'Record submitted';
   else if (status === 'needs_correction') heading = 'Review Staff feedback';
+
+  const rows = recordRows(form);
+  const readOnlyRows = (list) => (
+    <dl className="rows">
+      {list.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value ? value : <span className="not-provided">Not provided</span>}</dd></div>)}
+    </dl>
+  );
 
   return (
     <section className="card" id="record-wizard">
@@ -377,7 +419,7 @@ function RecordWizard({ user, state, reload, setMessage }) {
           <p className="muted">
             {approved && 'Your record is approved. You can update your contact details. Other changes need a correction request.'}
             {underReview && 'Staff are reviewing your record. It cannot be edited until they finish.'}
-            {!identityLocked && 'Fields marked * are required. Your draft saves automatically as you type.'}
+            {!identityLocked && 'Four short steps. Your draft saves automatically as you type, so you can stop and come back.'}
           </p>
           {!identityLocked && (
             <p className={`autosave autosave-${autosave.state}`} role="status">
@@ -396,44 +438,95 @@ function RecordWizard({ user, state, reload, setMessage }) {
       )}
       {resubmissionBlocked && <p className="message message-bad">Resubmission is blocked: {resubmissionBlockReason}</p>}
 
-      <form onSubmit={submit} className="form">
-        <div className="form-row">{field('First name', 'firstName', { required: true })}{field('Last name', 'lastName', { required: true })}</div>
-        <div className="form-row">{field('Middle name', 'middleName')}{field('Name suffix', 'nameSuffix')}</div>
-        {field('Former or maiden name', 'formerOrMaidenName')}
-        <div className="form-row">{field('Date of birth', 'dateOfBirth', { type: 'date', required: true })}{field('Student / alumni ID', 'studentAlumniId', { required: true })}</div>
-        <div className="form-row">
-          <label>Status{!identityLocked && ' *'}
-            <select required={!identityLocked} disabled={identityLocked} value={form.academicStatus || ''} onChange={update('academicStatus')}>
-              <option value="">Choose one</option>
-              <option value="graduating_student">Graduating student</option>
-              <option value="alumnus">Alumnus</option>
-            </select>
-          </label>
-          {field('Graduation year (or expected)', 'graduationYear', { type: 'number', required: true })}
-        </div>
-        {field('College / department and program', 'collegeDepartmentProgram', { required: true })}
-        <div className="form-row">{field('Year admitted', 'yearAdmitted', { type: 'number' })}{field('Mobile number', 'mobileNumber', { locked: contactLocked })}</div>
-        <label>Current address<textarea disabled={contactLocked} value={form.currentAddress || ''} onChange={update('currentAddress')} /></label>
-        {field('Alternate email', 'alternateEmail', { type: 'email', locked: contactLocked })}
+      {underReview && readOnlyRows(rows)}
 
-        {!identityLocked && (
-          <>
-            <label>Verification method
-              <select value={form.verificationMethod} onChange={update('verificationMethod')}>
-                {Object.entries(METHOD_LABELS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
-              </select>
-            </label>
-            {form.verificationMethod === 'supporting_document' && <DocumentsSection setMessage={setMessage} />}
-            {form.verificationMethod === 'in_person' && <p className="muted small">Visit the Registrar / Alumni Office with a valid ID after submitting. Check closure days before your visit.</p>}
-            <label>Message to Staff (optional)<textarea value={form.userMessage} onChange={update('userMessage')} /></label>
-            <div className="button-row">
-              <button type="button" className="secondary" disabled={busy} onClick={saveDraft}>Save draft</button>
-              <button disabled={busy || resubmissionBlocked}>{busy ? 'Submitting…' : status === 'needs_correction' ? 'Resubmit with corrections' : 'Submit for verification'}</button>
+      {approved && (
+        <>
+          {readOnlyRows(rows.slice(0, 8))}
+          <h3>Contact details</h3>
+          <form className="form" onSubmit={(event) => { event.preventDefault(); saveDraft(); }}>
+            {contactFields}
+            <div className="button-row"><button disabled={busy}>Save contact details</button></div>
+          </form>
+        </>
+      )}
+
+      {!identityLocked && (
+        <>
+          <ol className="wizard-steps" aria-label="Record steps">
+            {WIZARD_STEPS.map((item, index) => (
+              <li key={item.key}>
+                <button type="button" aria-current={index === step ? 'step' : undefined} onClick={() => goTo(index)}>{item.label}</button>
+              </li>
+            ))}
+          </ol>
+          <p className="muted small" id="record-meter-label">{requiredDone} of {REQUIRED_RECORD_FIELDS.length} required fields filled in. Fields marked <span className="required">*</span> are required.</p>
+          <div className="wizard-meter" role="progressbar" aria-labelledby="record-meter-label" aria-valuemin={0} aria-valuemax={REQUIRED_RECORD_FIELDS.length} aria-valuenow={requiredDone}>
+            <span style={{ width: `${(requiredDone / REQUIRED_RECORD_FIELDS.length) * 100}%` }} />
+          </div>
+
+          <form ref={formRef} onSubmit={onFormSubmit} className="form">
+            <fieldset className="form-section">
+              <legend ref={stepHeadingRef} tabIndex={-1}>Step {step + 1} of {WIZARD_STEPS.length}: {WIZARD_STEPS[step].label}</legend>
+              {step === 0 && (
+                <>
+                  <div className="form-row">{field('First name', 'firstName', { required: true, autoComplete: 'given-name' })}{field('Last name', 'lastName', { required: true, autoComplete: 'family-name' })}</div>
+                  <div className="form-row">{field('Middle name', 'middleName', { autoComplete: 'additional-name' })}{field('Name suffix', 'nameSuffix', { autoComplete: 'honorific-suffix', hint: 'For example, Jr. or III.' })}</div>
+                  {field('Former or maiden name', 'formerOrMaidenName', { hint: 'Only if your school records use a different name.' })}
+                  {field('Date of birth', 'dateOfBirth', { type: 'date', required: true, autoComplete: 'bday' })}
+                </>
+              )}
+              {step === 1 && (
+                <>
+                  <div className="form-row">
+                    {field('Student / alumni ID', 'studentAlumniId', { required: true, hint: 'As printed on your school ID or records.' })}
+                    <label>
+                      <span>Status<span className="required" aria-hidden="true"> *</span></span>
+                      <select required value={form.academicStatus || ''} onChange={update('academicStatus')}>
+                        <option value="">Choose one</option>
+                        <option value="graduating_student">Graduating student</option>
+                        <option value="alumnus">Alumnus</option>
+                      </select>
+                    </label>
+                  </div>
+                  {field('College / department and program', 'collegeDepartmentProgram', { required: true, hint: 'For example, College of Engineering, BS Civil Engineering.' })}
+                  <div className="form-row">{field('Year admitted', 'yearAdmitted', { type: 'number' })}{field('Graduation year (or expected)', 'graduationYear', { type: 'number', required: true })}</div>
+                </>
+              )}
+              {step === 2 && (
+                <>
+                  <p className="muted small">All optional. Staff use these only to reach you about your requests.</p>
+                  {contactFields}
+                </>
+              )}
+              {step === 3 && (
+                <>
+                  <label>How should Staff verify you?
+                    <select value={form.verificationMethod} onChange={update('verificationMethod')}>
+                      {Object.entries(METHOD_LABELS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+                    </select>
+                  </label>
+                  {form.verificationMethod === 'registrar_record_match' && <p className="muted small">Staff compare your details with the Registrar's records. No document is needed when everything matches.</p>}
+                  {form.verificationMethod === 'supporting_document' && <DocumentsSection setMessage={setMessage} />}
+                  {form.verificationMethod === 'in_person' && <p className="muted small">Visit the Registrar / Alumni Office with a valid ID after submitting. Check closure days before your visit.</p>}
+                  <label>Message to Staff (optional)<textarea value={form.userMessage} onChange={update('userMessage')} /></label>
+                  <h3>Check your details</h3>
+                  {readOnlyRows(rows)}
+                </>
+              )}
+            </fieldset>
+            <div className="wizard-nav">
+              <div className="button-row">
+                {step > 0 && <button type="button" className="secondary" onClick={() => goTo(step - 1)}>Back</button>}
+                <button type="button" className="secondary" disabled={busy} onClick={saveDraft}>Save draft</button>
+              </div>
+              {step < lastStep
+                ? <button>Next: {WIZARD_STEPS[step + 1].label}</button>
+                : <button disabled={busy || resubmissionBlocked}>{busy ? 'Submitting…' : status === 'needs_correction' ? 'Resubmit with corrections' : 'Submit for verification'}</button>}
             </div>
-          </>
-        )}
-        {approved && <div className="button-row"><button type="button" disabled={busy} onClick={saveDraft}>Save contact details</button></div>}
-      </form>
+          </form>
+        </>
+      )}
     </section>
   );
 }
@@ -837,7 +930,7 @@ function FileRequestForm({ meta, fileRequests, onCreated, setMessage }) {
       <div className="card-heading">
         <div>
           <h2>Request a file</h2>
-          <p className="muted">Files are picked up at the Registrar / Alumni Office ({officeHoursText(meta.officeHours)}). There are no fees or delivery in this prototype.</p>
+          <p className="muted">Files are picked up at the Registrar / Alumni Office ({officeHoursText(meta.officeHours)}). You will be told the Pickup Date when your file is ready.</p>
         </div>
       </div>
       <form className="form" onSubmit={submit}>
@@ -856,13 +949,13 @@ function FileRequestForm({ meta, fileRequests, onCreated, setMessage }) {
           <label>Which document do you need? *<textarea required value={form.description} onChange={update('description')} /><small>The office may not be able to provide every document. If not, Staff will tell you why.</small></label>
         )}
         <label>Purpose (optional)<input value={form.purpose} onChange={update('purpose')} placeholder="For example, employment or further studies" /></label>
-        <div className="button-row"><button disabled={busy || !form.requestType}>{busy ? 'Submitting…' : 'Submit request'}</button></div>
+        <div className="button-row"><button disabled={busy || !form.requestType}>{busy ? 'Submitting…' : 'Submit request'}</button>{!form.requestType && <span className="button-hint">Choose a document first.</span>}</div>
       </form>
     </section>
   );
 }
 
-function UserArea({ user, setMessage, showLoginPrompt = false, onLoginPromptShown }) {
+function UserArea({ user, page = 'overview', navigate, setMessage, showLoginPrompt = false, onLoginPromptShown }) {
   const [state, setState] = useState(null);
   const [dialogOpen, setDialogOpen] = useState(false);
   const [includeArchived, setIncludeArchived] = useState(false);
@@ -895,34 +988,74 @@ function UserArea({ user, setMessage, showLoginPrompt = false, onLoginPromptShow
     if (user.role === 'user' && state.recordStatus !== 'approved') setDialogOpen(true);
   }, [state, showLoginPrompt]);
 
-  if (!state) return <p className="muted">Loading your record…</p>;
+  if (!state) return <p className="muted" role="status">Loading your record…</p>;
   const prompt = recordPromptContent(state);
   const approved = state.recordStatus === 'approved';
-  const goToRecord = () => document.getElementById('record-wizard')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  const goToRecord = () => navigate('record');
+  const openFiles = state.fileRequests.filter((request) => ['pending', 'ongoing', 'ready_for_pickup'].includes(request.status)).length;
+  const openAccount = state.requests.filter((request) => ['pending', 'under_review', 'needs_correction'].includes(request.status)).length;
+  const dialog = dialogOpen && <RecordPromptDialog content={prompt} onAction={goToRecord} onClose={() => setDialogOpen(false)} />;
+
+  if (page === 'record') {
+    return (
+      <>
+        {dialog}
+        <RecordWizard user={user} state={state} reload={reload} setMessage={setMessage} />
+        {approved && <CorrectionForm record={state.record} requests={state.requests} setMessage={setMessage} onCreated={reload} />}
+      </>
+    );
+  }
+
+  if (page === 'requests') {
+    return (
+      <>
+        {dialog}
+        <PickupReminders fileRequests={state.fileRequests} meta={meta} closures={closureData?.closures} />
+        {approved
+          ? <FileRequestForm meta={meta} fileRequests={state.fileRequests} onCreated={reload} setMessage={setMessage} />
+          : user.role === 'user' && <RecordPrompt content={{ ...(prompt || {}), title: 'File requests are locked', body: ['submitted', 'under_review'].includes(state.recordStatus) ? 'You can request files as soon as Staff approve your record.' : 'You can request files once Staff approve your record. Finish and submit it first.' }} onAction={goToRecord} />}
+        <MyRequests requests={state.requests} fileRequests={state.fileRequests} archivedCount={state.archivedCount} includeArchived={includeArchived} onToggleArchived={setIncludeArchived} onCancelFile={cancelFile} setMessage={setMessage} />
+      </>
+    );
+  }
+
+  if (page === 'account') {
+    return (
+      <>
+        <section className="card">
+          <h2>Your account</h2>
+          <dl className="rows">
+            <div><dt>Name</dt><dd>{[user.firstName, user.lastName].filter(Boolean).join(' ') || '—'}</dd></div>
+            <div><dt>Email</dt><dd>{user.email}</dd></div>
+            <div><dt>Role</dt><dd>{ROLE_LABELS[user.role]}</dd></div>
+            <div><dt>Account status</dt><dd><Pill tone={user.accountStatus === 'active' ? 'ok' : 'bad'}>{accountStatusLabel(user.accountStatus)}</Pill></dd></div>
+            <div><dt>Verification</dt><dd><Pill tone={statusTone(state.recordStatus)}>{RECORD_STATUS_LABELS[state.recordStatus] || state.recordStatus}</Pill></dd></div>
+          </dl>
+        </section>
+        <AccountSettings user={user} setMessage={setMessage} onChanged={reload} />
+      </>
+    );
+  }
+
   return (
     <>
-      {dialogOpen && <RecordPromptDialog content={prompt} onAction={goToRecord} onClose={() => setDialogOpen(false)} />}
+      {dialog}
       <RecordPrompt content={prompt} onAction={goToRecord} />
+      <PickupReminders fileRequests={state.fileRequests} meta={meta} closures={closureData?.closures} />
       <section className="grid">
         <article className="card"><h2>Verification progress</h2><ProgressBar status={state.recordStatus} /></article>
         <article className="card">
-          <h2>Account</h2>
-          <div className="rows">
-            <div><span>Email</span><strong>{user.email}</strong></div>
-            <div><span>Role</span><Pill>{ROLE_LABELS[user.role]}</Pill></div>
-            <div><span>Account status</span><Pill>{user.accountStatus}</Pill></div>
-          </div>
+          <h2>Your requests</h2>
+          <dl className="rows">
+            <div><dt>Open file requests</dt><dd>{openFiles}</dd></div>
+            <div><dt>Open account requests</dt><dd>{openAccount}</dd></div>
+          </dl>
+          <div className="button-row" style={{ marginTop: 16 }}><button type="button" className="secondary" onClick={() => navigate('requests')}>View my requests</button></div>
         </article>
       </section>
-      <PickupReminders fileRequests={state.fileRequests} meta={meta} closures={closureData?.closures} />
-      {user.role === 'user' && <LockedFeatures approved={approved} onLockedClick={() => setDialogOpen(true)} onOpen={(key) => document.getElementById(key === 'corrections' ? 'correction-form' : 'file-request-form')?.scrollIntoView({ behavior: 'smooth', block: 'start' })} />}
+      {user.role === 'user' && <LockedFeatures approved={approved} onLockedClick={() => setDialogOpen(true)} onOpen={(key) => navigate(key === 'corrections' ? 'record' : 'requests')} />}
       <AnnouncementsFeed announcements={announcements} />
-      {approved && <FileRequestForm meta={meta} fileRequests={state.fileRequests} onCreated={reload} setMessage={setMessage} />}
-      <RecordWizard user={user} state={state} reload={reload} setMessage={setMessage} />
-      {approved && <CorrectionForm record={state.record} requests={state.requests} setMessage={setMessage} onCreated={reload} />}
       {closureData && <ClosureDaysCard data={closureData} pickupDates={state.fileRequests.filter((request) => request.status === 'ready_for_pickup').map((request) => request.pickupDate)} />}
-      <MyRequests requests={state.requests} fileRequests={state.fileRequests} archivedCount={state.archivedCount} includeArchived={includeArchived} onToggleArchived={setIncludeArchived} onCancelFile={cancelFile} setMessage={setMessage} />
-      <AccountSettings user={user} setMessage={setMessage} onChanged={reload} />
     </>
   );
 }
@@ -940,7 +1073,7 @@ function recordRows(record) {
   return [
     ['Full name', [record.firstName, record.middleName, record.lastName, record.nameSuffix].filter(Boolean).join(' ')],
     ['Former or maiden name', record.formerOrMaidenName],
-    ['Date of birth', record.dateOfBirth],
+    ['Date of birth', formatBirthDate(record.dateOfBirth)],
     ['Student / alumni ID', record.studentAlumniId],
     ['Status', record.academicStatus === 'alumnus' ? 'Alumnus' : record.academicStatus === 'graduating_student' ? 'Graduating student' : ''],
     ['College / department and program', record.collegeDepartmentProgram],
@@ -1209,10 +1342,10 @@ function AccountRequestsPanel({ currentUser, setMessage }) {
         <button type="button" className="secondary" onClick={load}>Refresh</button>
       </div>
       <div className="tabs">
-        {STAFF_VIEWS.map((item) => <button key={item.key} type="button" className={view === item.key ? 'tab active' : 'tab'} onClick={() => setView(item.key)}>{item.label}</button>)}
+        {STAFF_VIEWS.map((item) => <button key={item.key} type="button" aria-pressed={view === item.key} className={view === item.key ? 'tab active' : 'tab'} onClick={() => setView(item.key)}>{item.label}</button>)}
       </div>
       <div className="tabs compact type-filter" role="group" aria-label="Request type">
-        {ACCOUNT_TYPE_FILTERS.map((item) => <button key={item.key} type="button" className={type === item.key ? 'tab active' : 'tab'} onClick={() => setType(item.key)}>{item.label}{item.key && openCounts[item.key] ? ` (${openCounts[item.key]})` : ''}</button>)}
+        {ACCOUNT_TYPE_FILTERS.map((item) => <button key={item.key} type="button" aria-pressed={type === item.key} className={type === item.key ? 'tab active' : 'tab'} onClick={() => setType(item.key)}>{item.label}{item.key && openCounts[item.key] ? ` (${openCounts[item.key]})` : ''}</button>)}
       </div>
       {requests.length === 0 ? <p className="empty">No requests here.</p> : (
         <ul className="list">
@@ -1458,7 +1591,7 @@ function FileRequestsPanel({ currentUser, setMessage }) {
       </div>
       <div className="tabs">
         {FILE_VIEWS.map((item) => (
-          <button key={item.key} type="button" className={view === item.key ? 'tab active' : 'tab'} onClick={() => setView(item.key)}>
+          <button key={item.key} type="button" aria-pressed={view === item.key} className={view === item.key ? 'tab active' : 'tab'} onClick={() => setView(item.key)}>
             {item.label}{data.counts[item.key] ? ` (${data.counts[item.key]})` : ''}
           </button>
         ))}
@@ -1556,7 +1689,7 @@ function AnnouncementsPanel({ setMessage }) {
       </div>
       {editing !== null && <AnnouncementEditor key={editing.id || 'new'} initial={editing} setMessage={setMessage} onCancel={() => setEditing(null)} onSaved={() => { setEditing(null); load(); }} />}
       <div className="tabs">
-        {ANNOUNCEMENT_VIEWS.map((item) => <button key={item.key} type="button" className={view === item.key ? 'tab active' : 'tab'} onClick={() => setView(item.key)}>{item.label}</button>)}
+        {ANNOUNCEMENT_VIEWS.map((item) => <button key={item.key} type="button" aria-pressed={view === item.key} className={view === item.key ? 'tab active' : 'tab'} onClick={() => setView(item.key)}>{item.label}</button>)}
       </div>
       {items.length === 0 ? <p className="empty">Nothing here.</p> : (
         <ul className="announcement-list">
@@ -1665,7 +1798,7 @@ function ClosureDaysPanel({ currentUser, setMessage }) {
       </div>
       {editing !== null && <ClosureEditor key={editing.id || 'new'} initial={editing} today={data.today} setMessage={setMessage} onCancel={() => setEditing(null)} onSaved={() => { setEditing(null); load(); }} />}
       <div className="tabs">
-        {CLOSURE_VIEWS.map((item) => <button key={item.key} type="button" className={view === item.key ? 'tab active' : 'tab'} onClick={() => setView(item.key)}>{item.label}</button>)}
+        {CLOSURE_VIEWS.map((item) => <button key={item.key} type="button" aria-pressed={view === item.key} className={view === item.key ? 'tab active' : 'tab'} onClick={() => setView(item.key)}>{item.label}</button>)}
       </div>
       {data.closures.length === 0 ? <p className="empty">Nothing here.</p> : (
         <ul className="list">
@@ -1992,6 +2125,7 @@ const WEEKDAY_SHORT = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 function displayValue(key, value) {
   if (value === null || value === undefined || value === '') return '—';
   if (key === 'academicStatus') return value === 'alumnus' ? 'Alumnus' : value === 'graduating_student' ? 'Graduating student' : value;
+  if (key === 'dateOfBirth') return formatBirthDate(String(value));
   return String(value);
 }
 
@@ -2516,53 +2650,208 @@ function ConfidentialityNotice({ user, setUser, setMessage }) {
   );
 }
 
-function StaffArea({ user, setUser, setMessage }) {
-  if (user.role === 'staff' && !user.confidentialityAcknowledged) {
-    return (
-      <>
-        <ConfidentialityNotice user={user} setUser={setUser} setMessage={setMessage} />
-        <UserArea user={user} setMessage={setMessage} />
-      </>
-    );
-  }
-  return <StaffTabs user={user} setMessage={setMessage} />;
+/* ------------------------------------------------------------------ privacy notice */
+
+// Must match PRIVACY_NOTICE_VERSION on the server, which stores it with each consent.
+const PRIVACY_NOTICE_VERSION = '2026-12-05-draft';
+
+function PrivacyNotice() {
+  return (
+    <article className="card doc">
+      <p className="eyebrow">Privacy notice and terms of use</p>
+      <h1>How Scholars Records handles your personal information</h1>
+      <p className="muted">Version {PRIVACY_NOTICE_VERSION} · December 5, 2026</p>
+      <p className="draft-banner" role="note">Draft for review. This notice has not yet been approved by the school's Data Protection Officer, and some details may change before it is final.</p>
+
+      <p>Scholars Records is the online records and verification portal of the Registrar / Alumni Office, for alumni and graduating students. This notice explains, in plain language, what personal information the portal collects, why, who can see it, how long it is kept, and what rights you have under the Data Privacy Act of 2012 (Republic Act No. 10173).</p>
+
+      <h2>What we collect and why</h2>
+      <table>
+        <thead><tr><th scope="col">Information</th><th scope="col">Why we need it</th></tr></thead>
+        <tbody>
+          <tr><td>Email address, first and last name, and your password (stored only in a scrambled form that cannot be read back)</td><td>To create your account, let you log in, and email you about your account and requests.</td></tr>
+          <tr><td>Your consent: which version of this notice you agreed to, and when</td><td>To show that you agreed before we collected anything else.</td></tr>
+          <tr><td>Your record: full name, former or maiden name, date of birth, student or alumni ID, whether you are an alumnus or graduating student, college and program, year admitted and graduation year</td><td>To match you with the school's records and verify who you are.</td></tr>
+          <tr><td>Contact details (optional): mobile number, current address, alternate email</td><td>To reach you about your requests.</td></tr>
+          <tr><td>Supporting documents, only if you choose that way of being verified or need one for a correction</td><td>To verify you or support a correction. We keep the document type and the file. We never store full government ID numbers as separate data.</td></tr>
+          <tr><td>Your requests (file requests, verification, corrections, deletion and data copies), their status history, and messages you write</td><td>To handle each request and let you track it.</td></tr>
+          <tr><td>An activity log: who viewed a document or record, who changed something, and when</td><td>To protect your information and find out about misuse. The log cannot be edited.</td></tr>
+        </tbody>
+      </table>
+      <p>We do not ask for employment, family or social media details, and we do not use your information for marketing.</p>
+
+      <h2>Who can see your information</h2>
+      <ul>
+        <li><strong>You.</strong> You can see your record and every request you make.</li>
+        <li><strong>Staff of the Registrar / Alumni Office</strong>, only for the parts their work needs (each Staff member has specific permissions). Staff must re-enter their password to open a supporting document, every view is logged with their name, and each Staff member acknowledges a confidentiality notice before their tools open.</li>
+        <li><strong>The Super Admin</strong> (the school's IT administrator), who manages Staff access and the system.</li>
+      </ul>
+      <p>There is no public alumni directory. Other users cannot search for you or see anything about you. We do not sell your information or export it in bulk.</p>
+      <p><strong>Service providers.</strong> The portal runs on hosting and database services (Vercel and Supabase) that store the information on our behalf, and sends email through Google's mail service. Your browser also loads the portal's fonts from Google Fonts. These providers process data only to run the service.</p>
+
+      <h2>How long we keep it</h2>
+      <ul>
+        <li><strong>Supporting documents:</strong> deleted 90 days after the final decision on the request they belong to.</li>
+        <li><strong>A copy of your data</strong> that you request: available to download for 7 days, then deleted.</li>
+        <li><strong>File requests:</strong> moved to your archive 3 days after they close. They stay in your history.</li>
+        <li><strong>Your account and record:</strong> kept while your account exists.</li>
+        <li><strong>If you ask us to delete your account,</strong> your personal details, documents and messages are erased. Request reference numbers and the activity log are kept without anything that identifies you, so the office's records stay consistent. The office may decline a deletion request, with a reason, when the law or school policy requires it to keep a record.</li>
+      </ul>
+
+      <h2>How we protect it</h2>
+      <ul>
+        <li>All connections to the portal are encrypted.</li>
+        <li>Supporting documents are kept in private storage and opened only through short-lived links.</li>
+        <li>Roles and permissions are checked on the server for every action.</li>
+        <li>Important actions are written to an activity log that cannot be changed.</li>
+      </ul>
+
+      <h2>Your rights</h2>
+      <p>Under the Data Privacy Act you have the right to be informed, to access your information, to object, to have it corrected, to have it erased or blocked, to data portability, to be compensated for damages, and to file a complaint. In the portal you can:</p>
+      <ul>
+        <li>see your record and requests at any time;</li>
+        <li>correct your contact details yourself, and ask for other corrections from <strong>My record</strong>;</li>
+        <li>download a copy of your data, or ask for your account to be deleted, from <strong>Account</strong>.</li>
+      </ul>
+      <p>If you believe your information has been mishandled, contact the Registrar / Alumni Office. You may also file a complaint with the National Privacy Commission (privacy.gov.ph).</p>
+
+      <h2>Contact</h2>
+      <p>Registrar / Alumni Office. The contact details of the school's Data Protection Officer will be added here once confirmed. Until then, ask at the office in person.</p>
+
+      <h2>Terms of use</h2>
+      <ul>
+        <li>Create one account for yourself and give accurate details. Do not register for someone else.</li>
+        <li>Keep your password private and log out on shared computers.</li>
+        <li>Do not try to see other people's information or get around the portal's controls. Misuse can lead to your account being suspended.</li>
+        <li>The portal helps you request documents. Their release follows the office's rules, and the office may decline a request with a reason.</li>
+        <li>If this notice changes in an important way, you will be asked to read and agree to it again.</li>
+      </ul>
+    </article>
+  );
 }
 
-function StaffTabs({ user, setMessage }) {
-  const canAccountRequests = user.role === 'super_admin' || user.permissions?.accountRequests;
-  const canRecordLookup = user.role === 'super_admin' || user.permissions?.recordLookup;
-  const canFileRequests = user.role === 'super_admin' || user.permissions?.fileRequests;
-  const canAnnouncements = user.role === 'super_admin' || user.permissions?.announcements;
-  const canClosureDays = user.role === 'super_admin' || user.permissions?.closureDays;
-  const tabs = [
-    canAccountRequests && { key: 'requests', label: 'Account Requests' },
-    canFileRequests && { key: 'files', label: 'File Requests' },
-    canRecordLookup && { key: 'lookup', label: 'Record Lookup' },
-    canAnnouncements && { key: 'announcements', label: 'Announcements' },
-    canClosureDays && { key: 'closures', label: 'Closure Days' },
-    user.role === 'super_admin' && { key: 'staff', label: 'Staff Accounts' },
-    user.role === 'super_admin' && { key: 'audit', label: 'Audit Log' },
-    user.role === 'super_admin' && { key: 'settings', label: 'System Settings' },
-    { key: 'mine', label: 'My Record' }
-  ].filter(Boolean);
-  const [tab, setTab] = useState(tabs[0].key);
-  useEffect(() => { if (!tabs.some((item) => item.key === tab)) setTab(tabs[0].key); }, [user.role, canAccountRequests, canRecordLookup, canFileRequests, canAnnouncements, canClosureDays]);
+/* ------------------------------------------------------------------ app shell */
 
+function useHashRoute() {
+  const read = () => window.location.hash.replace(/^#\/?/, '');
+  const [route, setRoute] = useState(read);
+  useEffect(() => {
+    const onChange = () => setRoute(read());
+    window.addEventListener('hashchange', onChange);
+    return () => window.removeEventListener('hashchange', onChange);
+  }, []);
+  const navigate = useCallback((to) => { window.location.hash = `/${to}`; }, []);
+  return [route, navigate];
+}
+
+const USER_PAGES = [
+  { key: 'overview', label: 'Overview', subtitle: 'Your record, requests and office notices at a glance.' },
+  { key: 'record', label: 'My record', subtitle: 'The details Staff use to verify you.' },
+  { key: 'requests', label: 'My requests', subtitle: 'Request files and follow every request you have made.' },
+  { key: 'account', label: 'Account', subtitle: 'Your sign-in details, your data rights, and account requests.' }
+];
+const STAFF_PAGES = [
+  { key: 'staff/requests', label: 'Account Requests', permission: 'accountRequests', subtitle: 'Verification, correction, deletion and data-copy requests waiting for a decision.' },
+  { key: 'staff/files', label: 'File Requests', permission: 'fileRequests', subtitle: 'Claim requests oldest first and prepare them for pickup.' },
+  { key: 'staff/lookup', label: 'Record Lookup', permission: 'recordLookup', subtitle: 'Find a record by name or student / alumni ID.' },
+  { key: 'staff/announcements', label: 'Announcements', permission: 'announcements', subtitle: 'Notices every user sees on their overview.' },
+  { key: 'staff/closures', label: 'Closure Days', permission: 'closureDays', subtitle: 'Days the office is closed or has reduced hours.' }
+];
+const ADMIN_PAGES = [
+  { key: 'admin/staff', label: 'Staff Accounts', subtitle: 'Decide who has Staff access and what each person can do.' },
+  { key: 'admin/audit', label: 'Audit Log', subtitle: 'Every sensitive view, change and role action, oldest entries kept.' },
+  { key: 'admin/settings', label: 'System Settings', subtitle: 'Office hours, pickup window and retention periods.' }
+];
+const ACK_PAGE = { key: 'staff/access', label: 'Staff access', subtitle: 'Read and acknowledge this notice to open your Staff tools.' };
+
+function navGroupsFor(user) {
+  const isAdmin = user.role === 'super_admin';
+  const groups = [];
+  if (user.role === 'staff' && !user.confidentialityAcknowledged) groups.push({ title: 'Staff', pages: [ACK_PAGE] });
+  else if (user.role !== 'user') {
+    const staffPages = STAFF_PAGES.filter((item) => isAdmin || user.permissions?.[item.permission]);
+    if (staffPages.length) groups.push({ title: 'Office work', pages: staffPages });
+  }
+  if (isAdmin) groups.push({ title: 'Administration', pages: ADMIN_PAGES });
+  groups.push({ title: user.role === 'user' ? 'Menu' : 'My account', pages: USER_PAGES });
+  return groups;
+}
+
+function StaffPage({ page, user, setUser, setMessage }) {
+  switch (page) {
+    case 'staff/access': return <ConfidentialityNotice user={user} setUser={setUser} setMessage={setMessage} />;
+    case 'staff/requests': return <AccountRequestsPanel currentUser={user} setMessage={setMessage} />;
+    case 'staff/files': return <FileRequestsPanel currentUser={user} setMessage={setMessage} />;
+    case 'staff/lookup': return <RecordLookupPanel currentUser={user} setMessage={setMessage} />;
+    case 'staff/announcements': return <AnnouncementsPanel setMessage={setMessage} />;
+    case 'staff/closures': return <ClosureDaysPanel currentUser={user} setMessage={setMessage} />;
+    case 'admin/staff': return <StaffAccountsPanel currentUser={user} setMessage={setMessage} />;
+    case 'admin/audit': return <AuditLogPanel setMessage={setMessage} />;
+    case 'admin/settings': return <SystemSettingsPanel setMessage={setMessage} />;
+    default: return null;
+  }
+}
+
+function Wordmark() {
   return (
-    <>
-      <div className="tabs">
-        {tabs.map((item) => <button key={item.key} type="button" className={tab === item.key ? 'tab active' : 'tab'} onClick={() => setTab(item.key)}>{item.label}</button>)}
+    <a className="wordmark" href="/">
+      <span className="wordmark-mark" aria-hidden="true">SR</span>
+      <span className="wordmark-text">Scholars Records<small>Registrar / Alumni Office</small></span>
+    </a>
+  );
+}
+
+function AppHeader({ user, onLogout, menuOpen, onToggleMenu, emailMode }) {
+  return (
+    <header className="app-header">
+      <div className="app-header-inner">
+        <Wordmark />
+        <div className="header-user">
+          {user ? (
+            <>
+              <div className="header-user-name"><strong>{[user.firstName, user.lastName].filter(Boolean).join(' ') || user.email}</strong><span>{ROLE_LABELS[user.role]}</span></div>
+              <button type="button" className="secondary menu-toggle" aria-expanded={menuOpen} aria-controls="side-nav" onClick={onToggleMenu}>
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16" /></svg>
+                Menu
+              </button>
+              <button type="button" className="secondary" onClick={onLogout}>Log out</button>
+            </>
+          ) : emailMode === 'simulated' && <Pill tone="warn">Simulated email</Pill>}
+        </div>
       </div>
-      {tab === 'requests' && <AccountRequestsPanel currentUser={user} setMessage={setMessage} />}
-      {tab === 'files' && <FileRequestsPanel currentUser={user} setMessage={setMessage} />}
-      {tab === 'announcements' && <AnnouncementsPanel setMessage={setMessage} />}
-      {tab === 'closures' && <ClosureDaysPanel currentUser={user} setMessage={setMessage} />}
-      {tab === 'lookup' && <RecordLookupPanel currentUser={user} setMessage={setMessage} />}
-      {tab === 'staff' && <StaffAccountsPanel currentUser={user} setMessage={setMessage} />}
-      {tab === 'audit' && <AuditLogPanel setMessage={setMessage} />}
-      {tab === 'settings' && <SystemSettingsPanel setMessage={setMessage} />}
-      {tab === 'mine' && <UserArea user={user} setMessage={setMessage} />}
-    </>
+    </header>
+  );
+}
+
+function AppFooter() {
+  return (
+    <footer className="app-footer">
+      <p>No public alumni directory. Your record is visible only to you and authorized Staff.</p>
+      <p><a href="/privacy">Privacy notice and terms of use</a></p>
+    </footer>
+  );
+}
+
+const CHECK_ICON = <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5" /></svg>;
+
+function Landing({ onAuth, setMessage }) {
+  return (
+    <div className="landing">
+      <section className="landing-intro">
+        <p className="eyebrow">Registrar / Alumni Office</p>
+        <h1>Your school records, in one secure place</h1>
+        <p>For alumni and graduating students. Verify your record once, then request your documents and follow every request online.</p>
+        <ul className="landing-points">
+          <li>{CHECK_ICON}<span><strong>Get verified</strong>By record match, supporting document, or in person.</span></li>
+          <li>{CHECK_ICON}<span><strong>Request files</strong>Transcript of Records, Certificate of Graduation, and more, for pickup at the office.</span></li>
+          <li>{CHECK_ICON}<span><strong>Private by design</strong>No public directory. Only you and authorized Staff see your record.</span></li>
+        </ul>
+      </section>
+      <div className="landing-side">
+        <AuthCard onAuth={onAuth} setMessage={setMessage} />
+        <DevOutbox />
+      </div>
+    </div>
   );
 }
 
@@ -2570,6 +2859,8 @@ function App() {
   const [user, setUser] = useState(null);
   const [message, setMessage] = useState('');
   const [checking, setChecking] = useState(true);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [route, navigate] = useHashRoute();
   // True right after a login or email verification, so the record prompt appears once per login.
   const emailMode = useEmailMode();
   const [justLoggedIn, setJustLoggedIn] = useState(false);
@@ -2598,44 +2889,86 @@ function App() {
 
   useEffect(() => {
     if (!message) return undefined;
-    const timer = setTimeout(() => setMessage(''), 6000);
+    const timer = setTimeout(() => setMessage(''), 7000);
     return () => clearTimeout(timer);
   }, [message]);
+
+  const groups = user ? navGroupsFor(user) : [];
+  const pages = groups.flatMap((group) => group.pages);
+  const current = pages.find((item) => item.key === route) || pages[0];
+
+  // On every page change: close the phone menu, go to the top, and move focus to the page title.
+  useEffect(() => {
+    if (!user) return;
+    setMenuOpen(false);
+    window.scrollTo(0, 0);
+    document.getElementById('page-title')?.focus({ preventScroll: true });
+  }, [current?.key]);
 
   async function logout() {
     await post('/auth/logout').catch(() => {});
     setUser(null);
+    if (window.location.hash) window.history.replaceState(null, '', window.location.pathname);
     setMessage('You are logged out.');
   }
 
-  if (checking) return <main className="shell"><p className="muted">Loading Scholars Records…</p></main>;
-  if (window.location.pathname === '/verify-email') return <main className="shell"><VerifyPage onAuth={onAuth} /></main>;
-  if (window.location.pathname === '/reset-password') return <main className="shell"><ResetPasswordPage /></main>;
-  if (window.location.pathname === '/confirm-email') return <main className="shell"><ConfirmEmailPage /></main>;
+  const toast = message && (
+    <p className={`message toast${/\b(not|failed|error|invalid|required|cannot|could not)\b/i.test(message) ? ' message-bad' : ''}`} role="status">
+      <span>{message}</span>
+      <button type="button" className="secondary" onClick={() => setMessage('')} aria-label="Dismiss message">Close</button>
+    </p>
+  );
+  const plainPage = (children) => (
+    <>
+      <a className="skip-link" href="#main">Skip to content</a>
+      <AppHeader user={null} emailMode={emailMode} />
+      <main id="main" className="shell">{children}</main>
+      <AppFooter />
+      {toast}
+    </>
+  );
 
-  const eyebrow = !user ? (import.meta.env.DEV ? 'LOCAL PROTOTYPE' : 'RECORDS AND VERIFICATION') : user.role === 'super_admin' ? 'SUPER ADMIN DASHBOARD' : user.role === 'staff' ? 'STAFF DASHBOARD' : 'USER DASHBOARD';
+  if (checking) return plainPage(<p className="muted" role="status">Loading Scholars Records…</p>);
+  const path = window.location.pathname;
+  if (path === '/privacy') return plainPage(<PrivacyNotice />);
+  if (path === '/verify-email') return plainPage(<VerifyPage onAuth={onAuth} />);
+  if (path === '/reset-password') return plainPage(<ResetPasswordPage />);
+  if (path === '/confirm-email') return plainPage(<ConfirmEmailPage />);
+  if (!user) return plainPage(<Landing onAuth={onAuth} setMessage={setMessage} />);
+
+  const isUserPage = USER_PAGES.some((item) => item.key === current.key);
+  const title = current.key === 'overview' ? `Welcome, ${user.firstName || 'back'}` : current.label;
 
   return (
-    <main className="shell">
-      <header className="topbar">
-        <div>
-          <p className="eyebrow">{eyebrow}</p>
-          <h1>{user ? `Welcome, ${user.firstName || user.email}` : 'Scholars Records'}</h1>
-          <p className="subtitle">A secure, privacy-first records and verification portal.</p>
-        </div>
-        {user ? <button type="button" className="secondary" onClick={logout}>Log out</button> : emailMode === 'simulated' && <Pill tone="warn">Simulated email mode</Pill>}
-      </header>
-      {message && <p className="message" role="status">{message}</p>}
-      {!user && (
-        <div className="grid">
-          <AuthCard onAuth={onAuth} setMessage={setMessage} />
-          <DevOutbox />
-        </div>
-      )}
-      {user && user.role === 'user' && <UserArea user={user} setMessage={setMessage} showLoginPrompt={justLoggedIn} onLoginPromptShown={() => setJustLoggedIn(false)} />}
-      {user && user.role !== 'user' && <StaffArea user={user} setUser={setUser} setMessage={setMessage} />}
-      <footer><p>No public alumni directory. Your record is visible only to you and authorized Staff.</p></footer>
-    </main>
+    <>
+      <a className="skip-link" href="#main">Skip to content</a>
+      <AppHeader user={user} onLogout={logout} menuOpen={menuOpen} onToggleMenu={() => setMenuOpen((open) => !open)} emailMode={emailMode} />
+      <div className="app-body">
+        <nav id="side-nav" className={`side-nav${menuOpen ? ' open' : ''}`} aria-label="Main">
+          {groups.map((group) => (
+            <div className="nav-group" key={group.title}>
+              {groups.length > 1 && <h2>{group.title}</h2>}
+              <ul>
+                {group.pages.map((item) => (
+                  <li key={item.key}><a className="nav-link" href={`#/${item.key}`} aria-current={item.key === current.key ? 'page' : undefined}>{item.label}</a></li>
+                ))}
+              </ul>
+            </div>
+          ))}
+        </nav>
+        <main id="main" className="content">
+          <div className="page-head">
+            <h1 id="page-title" tabIndex={-1}>{title}</h1>
+            <p className="subtitle">{current.subtitle}</p>
+          </div>
+          {isUserPage
+            ? <UserArea user={user} page={current.key} navigate={navigate} setMessage={setMessage} showLoginPrompt={justLoggedIn} onLoginPromptShown={() => setJustLoggedIn(false)} />
+            : <StaffPage page={current.key} user={user} setUser={setUser} setMessage={setMessage} />}
+        </main>
+      </div>
+      <AppFooter />
+      {toast}
+    </>
   );
 }
 

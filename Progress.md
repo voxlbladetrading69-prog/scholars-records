@@ -131,6 +131,18 @@ Decisions (the user's): there is only one Super Admin, nobody can be promoted to
 - **Tests (December 5), on a throwaway local Postgres (embedded-postgres), never the live database:** new suite 23/23. Earlier suites, adapted to the single Super Admin: every check passed except those needing document storage, which was switched off for the local run (uploads, document views and what depends on them). The notice was also checked in the browser.
 - `DATABASE_URL` accepts `?sslmode=disable` for a local database without TLS.
 
+## UI redesign "Heritage maroon" and privacy notice (December 5)
+
+The look changed; features and rules did not. Chosen by the user from three directions (navy, maroon, public-service).
+
+- **Design system** (`src/styles.css`, tokens at the top): maroon `#7A1F2B` primary, gold `#C9A227` for lines only (never text), warm off-white background, EB Garamond headings with Source Sans 3 text. The lightest text colour is 6:1. Buttons, inputs and filters are at least 44px tall. No CIT-U seal or logo; the mark is a plain "SR" wordmark.
+- **Layout:** compact top bar (name, role, Log out), a side menu (a Menu button on phones and tablets), and a page title per page. Pages have their own addresses (`#/overview`, `#/record`, `#/requests`, `#/account`, `#/staff/...`, `#/admin/...`). Staff and the Super Admin see "Office work", "Administration" and "My account" groups instead of the old row of tabs. Signed-out visitors get a short introduction beside the login card.
+- **User dashboard** split into Overview, My record, My requests and Account (it was one 4,000px page).
+- **Record form is a four-step wizard** (personal, academic, contact, verify and submit) with a required-fields meter, step validation, autosave as before, and a review list before submitting. Approved and under-review records show read-only details ("Not provided" instead of empty grey boxes).
+- **Fixes from the UI review:** removed "no fees or delivery in this prototype" and "UNIFIED ACCESS"; no welcome toast on top of the record prompt; dates of birth shown as "March 14, 1999"; account status labels ("Active"); filter buttons announce their pressed state; the file request button says why it is disabled; messages appear as a dismissible toast; skip link and focus moved to the page title on each page change.
+- **Privacy notice and terms of use** at `/privacy`, linked from the sign-up checkbox and the footer. Plain language: what is collected and why, who sees it, service providers (Vercel, Supabase, Google mail and fonts), retention (documents 90 days after the decision, data copies 7 days, deletion is anonymization), protection, RA 10173 rights, contact, and short terms. **Marked as a draft for the school's Data Protection Officer**; the DPO contact is still to be added. New sign-ups store notice version `2026-12-05-draft` (was `phase1-v1`; the version is in both `server/index.js` and `src/main.jsx`).
+- **Checked in the browser** on the throwaway local database (desktop, 768px tablet, 375px phone, keyboard): no horizontal scrolling, focus visible, step validation stops on missing required fields, phone menu works.
+
 ## Deferred (decided December 4; do before handling real alumni data at scale)
 
 - **Own email domain:** Gmail SMTP works, but a school or own domain (with SPF/DKIM) would keep messages out of spam and look more official.

@@ -27,6 +27,8 @@ const clientOrigin = process.env.CLIENT_ORIGIN
   || (process.env.VERCEL_PROJECT_PRODUCTION_URL ? `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}` : 'http://127.0.0.1:5173');
 const superAdminEmail = (process.env.SUPER_ADMIN_EMAIL || '').trim().toLowerCase();
 const sessionDays = 7;
+// Stored with each sign-up consent. Must match PRIVACY_NOTICE_VERSION in src/main.jsx (the /privacy page).
+const PRIVACY_NOTICE_VERSION = '2026-12-05-draft';
 
 const VERIFICATION_METHODS = ['supporting_document', 'registrar_record_match', 'in_person'];
 const OPEN_REVIEW_STATUSES = ['pending', 'under_review'];
@@ -419,7 +421,7 @@ app.post('/api/auth/register', requireDb, async (req, res, next) => {
       const userResult = await client.query('insert into public.users (email, password_hash) values ($1, $2) returning id', [email, hashPassword(password)]);
       const userId = userResult.rows[0].id;
       await client.query('insert into public.user_profiles (user_id, first_name, last_name) values ($1, $2, $3)', [userId, firstName, lastName]);
-      await client.query('insert into public.consent_records (user_id, notice_version) values ($1, $2)', [userId, 'phase1-v1']);
+      await client.query('insert into public.consent_records (user_id, notice_version) values ($1, $2)', [userId, PRIVACY_NOTICE_VERSION]);
       await audit(client, { action: 'account_registered', targetType: 'user', targetId: userId, personal: { email }, subjectUserId: userId });
       if (emailOff) {
         // Deferred: without email the address cannot be verified, so the account is active at once.
