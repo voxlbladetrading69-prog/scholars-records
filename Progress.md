@@ -342,7 +342,7 @@ Plan revised to use the design skills at every step (`UI Redesign Brief.md`, sec
   - Signed out: the landing section and the public page.
   - Both looks, at 375px and 1024px. axe-core shows 0 violations on the News page, an article, the landing page, the Overview and Staff Announcements with the editor open.
 - **Live demo posts (December 6):** after migration 014 was run, the demo posts were added to the live database through the API as Nina: the homecoming event (pinned, with a cover), news with a cover, study abroad with a cover, and a members-only job post. The two existing notices became public office notices. Nothing was deleted. The live Vercel site shows them in the new layout only after this code is pushed and deployed.
-- **Photos:** the user is fine with school branding in the photos (December 6). The hero is now the "Welcome Home" building (`photos/next images/h.jpg`). No photo of the office counter yet, so the office photo slot keeps its placeholder.
+- **Photos:** the user is fine with school branding in the photos (December 6). The hero is now the "Welcome Home" building (`photos/next images/h.jpg`). The office hours section uses "empty library" (`photos/next images/empty library.jpg`, no people, no watermark) until a photo of the office counter turns up. Its alt text says it is the library.
 
 ## Deferred (decided December 4; do before handling real alumni data at scale)
 
