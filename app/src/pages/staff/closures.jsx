@@ -1,7 +1,10 @@
 import React, { useCallback, useEffect, useState } from 'react';
+import { Plus } from 'lucide-react';
 import { Pill, ViewSwitcher } from '../../components/ui.jsx';
 import { api, post } from '../../lib/api.js';
 import { closureTimeText, closureDates, CLOSURE_VIEWS, EMPTY_CLOSURE } from '../../lib/format.js';
+
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
 export function ClosureEditor({ initial, today, onSaved, onCancel, setMessage }) {
   const [form, setForm] = useState({ ...EMPTY_CLOSURE, ...(initial || {}), kind: initial?.kind || (initial && !initial.fullDay ? 'open_only' : 'full_day'), details: initial?.details || '', openTime: initial?.openTime || (initial?.kind === 'closed_between' ? '14:00' : '08:00'), closeTime: initial?.closeTime || (initial?.kind === 'closed_between' ? '16:00' : '12:00') });
@@ -76,26 +79,25 @@ export function ClosureDaysPanel({ currentUser, setMessage }) {
   }
 
   return (
-    <section className="card">
-      <div className="card-heading">
-        <div><h2>Office closure days</h2><p className="muted">Published closures appear on every user's dashboard and block Pickup Dates.{currentUser.role === 'super_admin' ? ' As Super Admin you can also correct past closures.' : ''}</p></div>
-        {editing === null && <button type="button" onClick={() => setEditing({})}>Add closure</button>}
+    <section className="dash-panel queue-panel" aria-labelledby="closures-title">
+      <div className="queue-head">
+        <div><h2 id="closures-title">Office closure days</h2><p className="queue-lead">Published closures appear on every user’s dashboard, and full-day closures block Pickup Dates.{currentUser.role === 'super_admin' ? ' As Super Admin you can also correct past closures.' : ''}</p></div>
+        {editing === null && <button type="button" onClick={() => setEditing({})}><Plus aria-hidden="true" /> Add closure</button>}
       </div>
       {editing !== null && <ClosureEditor key={editing.id || 'new'} initial={editing} today={data.today} setMessage={setMessage} onCancel={() => setEditing(null)} onSaved={() => { setEditing(null); load(); }} />}
       <ViewSwitcher label="Show" groups={[{ options: CLOSURE_VIEWS }]} value={view} onChange={setView} />
-      {data.closures.length === 0 ? <p className="empty">Nothing here.</p> : (
-        <ul className="list">
+      {data.closures.length === 0 ? <p className="empty">{view === 'upcoming' ? 'No closures coming up. The office follows its regular hours.' : 'Nothing here.'}</p> : (
+        <ul className="list closure-list">
           {data.closures.map((closure) => (
             <li key={closure.id}>
               <div className="list-row">
-                <span>
+                <span className="date-tile" aria-hidden="true"><span>{MONTHS[Number(closure.startDate.slice(5, 7)) - 1]}</span><strong>{Number(closure.startDate.slice(8, 10))}</strong></span>
+                <span className="closure-text">
                   <strong>{closure.title}</strong>
-                  <small>
-                    {closureDates(closure)} · {closureTimeText(closure)}
-                    {' · '}by {closure.author}{closure.editor && closure.editor !== closure.author ? `, edited by ${closure.editor}` : ''}
-                    {closure.cancelReason ? ` · Cancelled: ${closure.cancelReason}` : ''}
-                  </small>
+                  <small>{closureDates(closure)}. {closureTimeText(closure)}.</small>
                   {closure.details && <small>{closure.details}</small>}
+                  <small className="muted">Added by {closure.author}{closure.editor && closure.editor !== closure.author ? `, edited by ${closure.editor}` : ''}.</small>
+                  {closure.cancelReason && <small className="closure-cancel">Cancelled: {closure.cancelReason}</small>}
                 </span>
                 <span className="button-row">
                   {closure.affectedPickups > 0 && <Pill tone="bad">{closure.affectedPickups} pickup{closure.affectedPickups === 1 ? '' : 's'} affected</Pill>}

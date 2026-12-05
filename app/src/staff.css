@@ -1,0 +1,125 @@
+/* Staff and Super Admin work screens (day 6): denser, calm, minimal motion. Builds on dashboard.css. */
+
+.queue-panel { margin-bottom: 20px; }
+.queue-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; margin-bottom: 16px; }
+.queue-head h2 { font-size: 20px; }
+.queue-head > button { flex-shrink: 0; white-space: nowrap; }
+.queue-lead { margin: 4px 0 0; max-width: 70ch; color: var(--text-2); font-size: 14.5px; line-height: 1.5; }
+.queue-panel .view-switcher { margin-bottom: 4px; }
+.queue-panel .tabs { margin-bottom: 12px; }
+.queue-tools { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; }
+
+/* Summary cards: a count and what it counts. Pressed = the filter in use. */
+.stat-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(124px, 1fr)); gap: 10px; margin: 0 0 16px; }
+.stat-card { display: grid; justify-items: start; gap: 2px; min-height: 0; padding: 12px 14px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); color: var(--text); text-align: left; font-weight: 600; box-shadow: none; }
+.stat-card:hover { background: var(--surface-2); border-color: var(--border-strong); }
+.stat-card-count { font-family: var(--font-heading); font-size: 26px; line-height: 1.1; font-variant-numeric: tabular-nums; color: var(--text); }
+.stat-card-label { color: var(--text-2); font-size: 14px; }
+.stat-card[aria-pressed="true"] { border-color: var(--maroon-700); background: var(--maroon-50); box-shadow: inset 0 0 0 1px var(--maroon-700); }
+.stat-card[aria-pressed="true"] .stat-card-count { color: var(--maroon-800); }
+.stat-card.tone-warn .stat-card-count { color: var(--warn-fg); }
+.stat-card.tone-bad .stat-card-count { color: var(--bad-fg); }
+
+/* Queue table: sticky header inside its own scroll area. */
+.queue-wrap { max-height: min(68vh, 640px); overflow: auto; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); }
+.queue-table { width: 100%; border-collapse: separate; border-spacing: 0; font-size: 14.5px; }
+.queue-table th { position: sticky; top: 0; z-index: 1; padding: 10px 14px; border-bottom: 1px solid var(--border-strong); background: var(--surface-2); color: var(--text-2); font-size: 13px; font-weight: 700; text-align: left; white-space: nowrap; }
+.queue-table td { padding: 10px 14px; border-bottom: 1px solid var(--border); color: var(--text); vertical-align: middle; white-space: nowrap; }
+.queue-table td.col-wrap { white-space: normal; min-width: 180px; }
+.queue-table td .pill + .pill, .queue-table td .pill { margin-left: 0; }
+.queue-table td > .pill:not(:first-child) { margin-left: 6px; }
+.queue-table tbody tr:last-child td { border-bottom: 0; }
+.queue-table tbody tr { cursor: pointer; }
+.queue-table tbody tr:hover td { background: var(--maroon-50); }
+.queue-open { min-height: 36px; padding: 4px 6px; margin: -4px -6px; border: 0; background: none; color: var(--maroon-800); font-weight: 700; font-variant-numeric: tabular-nums; white-space: nowrap; text-decoration: underline; text-decoration-color: transparent; text-underline-offset: 3px; box-shadow: none; }
+.queue-open:hover { background: none; text-decoration-color: currentColor; }
+.queue-table time { color: var(--text-2); white-space: nowrap; }
+.queue-sub { display: block; color: var(--muted); font-size: 13.5px; }
+
+/* Drawer: the detail of one request, over the queue. */
+dialog.drawer { position: fixed; inset: 0 0 0 auto; width: min(820px, 100vw); max-width: 100vw; height: 100dvh; max-height: 100dvh; margin: 0; padding: 0; border: 0; border-left: 1px solid var(--border); background: var(--surface); color: var(--text); box-shadow: -24px 0 48px -12px rgba(43, 27, 27, .25); overflow: hidden; }
+dialog.drawer::backdrop { background: rgba(43, 27, 27, .32); }
+dialog.drawer[open] { animation: drawer-in .2s ease-out; }
+@keyframes drawer-in { from { transform: translateX(32px); opacity: 0; } to { transform: none; opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { dialog.drawer[open] { animation: none; } }
+.drawer-body { height: 100%; overflow-y: auto; overscroll-behavior: contain; }
+.drawer-body > .card, .drawer-body > .loading-card { border: 0; border-radius: 0; box-shadow: none; padding: 0 28px 28px; background: transparent; }
+.drawer-body > .loading-card { padding-top: 28px; }
+.drawer-body > .card > .card-heading { position: sticky; top: 0; z-index: 2; margin: 0 -28px 20px; padding: 20px 28px 16px; border-bottom: 1px solid var(--border); background: var(--surface); }
+
+/* Detail heading, shared by the request details. */
+.detail-person { display: flex; flex-wrap: wrap; gap: 2px 10px; margin: 4px 0 0; color: var(--text-2); }
+.detail-person strong { color: var(--text); }
+.detail-head-actions { display: flex; align-items: center; gap: 10px; flex-shrink: 0; }
+.timeline-list .timeline-reason { color: var(--text-2); }
+
+@media (max-width: 700px) {
+  .queue-table .col-optional { display: none; }
+  .queue-head { flex-direction: column; }
+  .stat-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .drawer-body > .card { padding: 0 18px 22px; }
+  .drawer-body > .card > .card-heading { margin: 0 -18px 16px; padding: 14px 18px 12px; flex-wrap: wrap; }
+}
+
+/* Panels inside a detail: no extra space above their own heading. */
+.drawer-body .inset > h3:first-child, .drawer-body .inset > p:first-child { margin-top: 0; }
+.drawer-body .actions { display: grid; gap: 14px; }
+.drawer-body .actions .inset { margin-bottom: 0; }
+
+/* Record Lookup */
+.lookup-results { margin-top: 18px; }
+.queue-count { margin: 0 0 10px; color: var(--text-2); font-weight: 600; }
+
+/* Closure days: a date tile beside each closure. */
+.closure-list .list-row { justify-content: flex-start; align-items: flex-start; }
+.closure-list .closure-text { flex: 1; min-width: 0; display: grid; gap: 2px; }
+.closure-list .list-row > .button-row { margin-left: auto; }
+.date-tile { display: grid; place-items: center; width: 52px; flex-shrink: 0; padding: 6px 0 7px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); box-shadow: inset 0 3px 0 var(--maroon-700); line-height: 1.1; }
+.date-tile span { color: var(--maroon-700); font-size: 12px; font-weight: 700; }
+.date-tile strong { font-family: var(--font-heading); font-size: 22px; color: var(--text); }
+.closure-cancel { color: var(--bad-fg); }
+@media (max-width: 700px) { .closure-list .list-row { flex-wrap: wrap; } .closure-list .list-row > .button-row { margin-left: 64px; } }
+.queue-table.is-plain tbody tr { cursor: default; }
+.queue-table.is-plain tbody tr:hover td { background: none; }
+.queue-more { margin-top: 14px; }
+
+/* Staff Accounts */
+.staff-list .list-row { align-items: flex-start; }
+.staff-list .list-row > span:first-child { display: grid; gap: 4px; }
+.staff-name { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.perm-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 2px; }
+.perm-chip { padding: 2px 9px; border: 1px solid var(--border); border-radius: 999px; background: var(--surface-2); color: var(--text-2); font-size: 13px; font-weight: 600; }
+.staff-suspend { margin: 0 0 14px; }
+.staff-suspend > * { margin: 0; }
+.permission-set { margin: 0; padding: 0; border: 0; min-width: 0; }
+.permission-set legend { padding: 0; margin-bottom: 8px; font-size: 15px; font-weight: 600; color: var(--text); }
+
+/* System Settings: one section per topic, the save bar at the end. */
+fieldset.settings-section { padding: 18px 20px; border: 1px solid var(--border) !important; border-radius: var(--radius); background: var(--bg); }
+fieldset.settings-section legend { float: left; width: 100%; margin-bottom: 6px; }
+.settings-section legend + * { clear: both; }
+.hours-session input { width: 148px; }
+.settings-save { display: grid; gap: 14px; padding: 18px 20px; border: 1px solid var(--border-strong); border-radius: var(--radius); background: var(--surface); }
+.settings-save label { max-width: 420px; }
+.settings-panel > .inset { margin-top: 20px; }
+.staff-list .list-row > .button-row { flex-wrap: nowrap; flex-shrink: 0; }
+@media (max-width: 700px) { .staff-list .list-row { flex-wrap: wrap; } .staff-list .list-row > .button-row { flex-wrap: wrap; } }
+
+/* View tabs inside a queue may wrap their text on phones instead of widening the page. */
+.queue-tools > .view-switcher { min-width: 0; max-width: 100%; }
+@media (max-width: 700px) {
+  .queue-panel .view-switcher .tab { white-space: normal; line-height: 1.25; }
+  .queue-tools { display: grid; }
+}
+@media (max-width: 700px) {
+  .queue-table th, .queue-table td { padding: 10px; }
+  .queue-table td { white-space: normal; }
+  .queue-table td.col-wrap { min-width: 0; }
+  .queue-table .pill { white-space: normal; text-align: center; }
+}
+.queue-phone { display: none; }
+@media (max-width: 700px) {
+  .queue-phone { display: block; font-weight: 500; text-decoration: none; }
+  .queue-open { white-space: normal; text-align: left; }
+  .queue-table time { white-space: normal; }
+}

@@ -74,6 +74,64 @@ export function LoadingCard({ label = 'Loading…' }) {
   );
 }
 
+/** Summary counts that double as filters (Staff queues). Each card is a toggle button. */
+export function StatCards({ label, items, value, onChange }) {
+  return (
+    <div className="stat-cards" role="group" aria-label={label}>
+      {items.map((item) => (
+        <button key={item.key} type="button" className={`stat-card${item.tone ? ` tone-${item.tone}` : ''}`} aria-pressed={value === item.key} onClick={() => onChange(item.key)}>
+          <span className="stat-card-count">{item.count ?? '–'}</span>
+          <span className="stat-card-label">{item.label}</span>
+        </button>
+      ))}
+    </div>
+  );
+}
+
+/**
+ * A work queue as a table. The first column holds a real button that opens the row; clicking anywhere
+ * else on the row does the same for mouse users. Columns marked optional hide on phones.
+ */
+export function QueueTable({ caption, columns, rows, rowKey, onOpen, openPrefix = 'Open', empty = 'Nothing here.', plain = false }) {
+  if (!rows.length) return <p className="empty">{empty}</p>;
+  return (
+    <div className="queue-wrap" {...(plain ? { tabIndex: 0, role: 'region', 'aria-label': caption } : {})}>
+      <table className={`queue-table${plain ? ' is-plain' : ''}`}>
+        <caption className="sr-only">{caption}</caption>
+        <thead><tr>{columns.map((column) => <th key={column.key} scope="col" className={[column.optional && 'col-optional', column.wrap && 'col-wrap'].filter(Boolean).join(' ') || undefined}>{column.label}</th>)}</tr></thead>
+        <tbody>
+          {rows.map((row) => (
+            <tr key={rowKey(row)} onClick={plain ? undefined : (event) => { if (!event.target.closest('button, a, input')) onOpen(row); }}>
+              {columns.map((column, index) => (
+                <td key={column.key} className={[column.optional && 'col-optional', column.wrap && 'col-wrap'].filter(Boolean).join(' ') || undefined}>
+                  {index === 0 && !plain ? <button type="button" className="queue-open" onClick={() => onOpen(row)}><span className="sr-only">{openPrefix} </span>{column.render(row)}</button> : column.render(row)}
+                </td>
+              ))}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+/** A side panel over the page, built on <dialog>: focus moves in, Tab stays inside, Escape closes, focus returns. */
+export function Drawer({ label, onClose, children }) {
+  const ref = React.useRef(null);
+  const opener = React.useRef(typeof document !== 'undefined' ? document.activeElement : null);
+  React.useEffect(() => {
+    const dialog = ref.current;
+    if (!dialog.open) dialog.showModal();
+    const back = opener.current;
+    return () => { if (back && document.contains(back)) back.focus(); };
+  }, []);
+  return (
+    <dialog ref={ref} className="drawer" aria-label={label} onCancel={(event) => { event.preventDefault(); onClose(); }} onClick={(event) => { if (event.target === ref.current) onClose(); }}>
+      <div className="drawer-body">{children}</div>
+    </dialog>
+  );
+}
+
 /** Shown when a page could not load its data: what failed, and a way to try again. */
 export function LoadError({ what = 'this page', onRetry }) {
   const [busy, setBusy] = React.useState(false);

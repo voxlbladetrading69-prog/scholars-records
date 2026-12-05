@@ -139,7 +139,7 @@ export function VerifyPage({ onAuth }) {
   }, []);
   return (
     <section className="card centered">
-      <p className="eyebrow">EMAIL VERIFICATION</p>
+      <p className="detail-kind">Email confirmation</p>
       <h2>{status}</h2>
       <a className="link-button" href="/">Continue to Scholars Records</a>
     </section>
@@ -158,7 +158,7 @@ export function ResetPasswordPage() {
   }
   return (
     <section className="card auth-card">
-      <p className="eyebrow">ACCOUNT RECOVERY</p>
+      <p className="detail-kind">Account recovery</p>
       <h2>Choose a new password</h2>
       {status && <p className="message">{status}</p>}
       {!done && (
@@ -185,7 +185,7 @@ export function ConfirmEmailPage() {
   }, []);
   return (
     <section className="card narrow">
-      <p className="eyebrow">EMAIL CHANGE</p>
+      <p className="detail-kind">Email change</p>
       <h2>{state.busy ? 'Confirming your new email…' : state.ok ? 'Email changed' : 'Could not change your email'}</h2>
       {!state.busy && <p className={state.ok ? 'message' : 'message message-bad'}>{state.message}</p>}
       {!state.busy && <a href="/">Go to Scholars Records</a>}
@@ -196,7 +196,7 @@ export function ConfirmEmailPage() {
 export function PrivacyNotice() {
   return (
     <article className="card doc">
-      <p className="eyebrow">Privacy notice and terms of use</p>
+      <p className="detail-kind">Privacy notice and terms of use</p>
       <h1>How Scholars Records handles your personal information</h1>
       <p className="muted">Version {PRIVACY_NOTICE_VERSION} · December 5, 2026</p>
       <p className="draft-banner" role="note">Draft for review. This notice has not yet been approved by the school's Data Protection Officer, and some details may change before it is final.</p>
@@ -331,7 +331,7 @@ export function MfaCard({ user, setUser, onLogout, emailMode }) {
 
   return (
     <section className="card auth-card mfa-card" aria-labelledby="mfa-title">
-      <p className="eyebrow">STAFF SIGN-IN</p>
+      <p className="detail-kind">Staff sign-in</p>
       <h2 id="mfa-title">Enter your sign-in code</h2>
       <p>Because your account can see other people's records, we also check a code sent to <strong>{user.email}</strong>. It works for 10 minutes.</p>
       {simulated && <p className="muted">Email is simulated here: the code is in the Dev Outbox, and it is always 123456.</p>}

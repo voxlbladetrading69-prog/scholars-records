@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
+import { Plus } from 'lucide-react';
 import { Pill, ViewSwitcher } from '../../components/ui.jsx';
 import { api, post } from '../../lib/api.js';
 import { formatDate, ANNOUNCEMENT_VIEWS } from '../../lib/format.js';
@@ -55,14 +56,14 @@ export function AnnouncementsPanel({ setMessage }) {
   }
 
   return (
-    <section className="card">
-      <div className="card-heading">
-        <div><h2>Announcements</h2><p className="muted">Published announcements are shown to every signed-in user, newest first, with pinned ones on top. Users see them as from the Registrar / Alumni Office.</p></div>
-        {editing === null && <button type="button" onClick={() => setEditing({})}>New announcement</button>}
+    <section className="dash-panel queue-panel" aria-labelledby="announcements-title">
+      <div className="queue-head">
+        <div><h2 id="announcements-title">Posts</h2><p className="queue-lead">Every signed-in user sees published posts, newest first, with pinned ones on top. They appear as from the Registrar / Alumni Office.</p></div>
+        {editing === null && <button type="button" onClick={() => setEditing({})}><Plus aria-hidden="true" /> New announcement</button>}
       </div>
       {editing !== null && <AnnouncementEditor key={editing.id || 'new'} initial={editing} setMessage={setMessage} onCancel={() => setEditing(null)} onSaved={() => { setEditing(null); load(); }} />}
       <ViewSwitcher label="Show" groups={[{ options: ANNOUNCEMENT_VIEWS }]} value={view} onChange={setView} />
-      {items.length === 0 ? <p className="empty">Nothing here.</p> : (
+      {items.length === 0 ? <p className="empty">{view === 'draft' ? 'No drafts.' : view === 'archived' ? 'Nothing archived.' : 'No published announcements. Users see an empty feed until you publish one.'}</p> : (
         <ul className="announcement-list">
           {items.map((item) => (
             <li key={item.id} className={item.pinned ? 'pinned' : ''}>
@@ -71,14 +72,14 @@ export function AnnouncementsPanel({ setMessage }) {
                 {item.pinned && <Pill tone="neutral">Pinned</Pill>}
               </div>
               <p className="announcement-body">{item.body}</p>
-              <small>By {item.author}{item.editor && item.editor !== item.author ? ` · edited by ${item.editor}` : ''} · {item.publishedAt ? `published ${formatDate(item.publishedAt)}` : `saved ${formatDate(item.updatedAt)}`}{item.edited ? ' · edited' : ''}</small>
+              <small>By {item.author}{item.editor && item.editor !== item.author ? `, edited by ${item.editor}` : ''}. {item.publishedAt ? `Published ${formatDate(item.publishedAt)}` : `Saved ${formatDate(item.updatedAt)}`}{item.edited && !(item.editor && item.editor !== item.author) ? ', edited' : ''}.</small>
               {item.status !== 'archived' && (
                 <div className="button-row">
                   <button type="button" className="secondary" onClick={() => setEditing(item)}>Edit</button>
                   {item.status === 'draft' && <button type="button" onClick={() => act(item, 'publish')}>Publish</button>}
                   {item.status === 'published' && <button type="button" className="secondary" onClick={() => act(item, item.pinned ? 'unpin' : 'pin')}>{item.pinned ? 'Unpin' : 'Pin to top'}</button>}
                   {item.status === 'published' && <button type="button" className="secondary" onClick={() => act(item, 'unpublish')}>Unpublish</button>}
-                  <button type="button" className="danger" onClick={() => act(item, 'archive')}>Archive</button>
+                  <button type="button" className="secondary" onClick={() => act(item, 'archive')}>Archive</button>
                 </div>
               )}
             </li>

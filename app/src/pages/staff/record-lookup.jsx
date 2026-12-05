@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Pill, LoadingCard } from '../../components/ui.jsx';
+import { PenLine, Search, X } from 'lucide-react';
+import { Pill, LoadingCard, QueueTable, Drawer } from '../../components/ui.jsx';
 import { api } from '../../lib/api.js';
 import { RECORD_STATUS_LABELS, formatDate, statusTone, recordRows, STAFF_EDIT_FIELDS } from '../../lib/format.js';
 import { DocumentViewer, SuspendControl, AuditHistory } from './account-requests.jsx';
@@ -67,14 +68,14 @@ export function RecordLookupDetail({ userId, currentUser, onClose, setMessage })
     <section className="card">
       <div className="card-heading">
         <div>
-          <p className="eyebrow">PRIVATE RECORD · READ-ONLY{canEdit ? ' UNLESS EDITED' : ''}</p>
+          <p className="detail-kind">Private record{canEdit ? '' : ', read-only'}</p>
           <h2>{[record.firstName, record.lastName].filter(Boolean).join(' ') || user.email}</h2>
-          <p className="muted">{user.email} · last updated {formatDate(record.updatedAt)}</p>
+          <p className="detail-person"><span>{user.email}</span><span>Last updated {formatDate(record.updatedAt)}</span></p>
         </div>
-        <div className="button-row">
+        <div className="detail-head-actions">
           {user.accountStatus === 'suspended' && <Pill tone="bad">Suspended</Pill>}
           <Pill tone={statusTone(user.recordStatus)}>{RECORD_STATUS_LABELS[user.recordStatus] || user.recordStatus}</Pill>
-          <button type="button" className="secondary" onClick={onClose}>Back to results</button>
+          <button type="button" className="secondary" onClick={onClose}><X aria-hidden="true" /> Close</button>
         </div>
       </div>
       <div className="detail-grid">
@@ -87,7 +88,7 @@ export function RecordLookupDetail({ userId, currentUser, onClose, setMessage })
           {documents.length ? <DocumentViewer documents={documents} canView={canViewDocuments} setMessage={setMessage} /> : <p className="empty">No documents on file.</p>}
         </div>
       </div>
-      {canEdit && !editing && <div className="actions"><button type="button" className="secondary" onClick={() => setEditing(true)}>Edit record</button></div>}
+      {canEdit && !editing && <div className="actions"><button type="button" className="secondary" onClick={() => setEditing(true)}><PenLine aria-hidden="true" /> Edit record</button></div>}
       {canEdit && editing && <RecordEditForm userId={userId} record={record} setMessage={setMessage} onCancel={() => setEditing(false)} onSaved={() => { setEditing(false); load(); }} />}
       {(currentUser.role === 'super_admin' || (currentUser.permissions?.accountRequests && user.role === 'user')) && user.role !== 'super_admin' && (
         <div className="actions"><SuspendControl userId={user.id} accountStatus={user.accountStatus} suspensionReason={user.suspensionReason} onDone={load} setMessage={setMessage} /></div>
@@ -116,36 +117,43 @@ export function RecordLookupPanel({ currentUser, setMessage }) {
     finally { setBusy(false); }
   }
 
-  if (selected) return <RecordLookupDetail userId={selected} currentUser={currentUser} setMessage={setMessage} onClose={() => { setSelected(null); if (results) search(); }} />;
+  const close = () => { setSelected(null); if (results) search(); };
+  const columns = [
+    { key: 'name', label: 'Name', render: (r) => r.name || 'Name not entered' },
+    { key: 'id', label: 'Student / alumni ID', render: (r) => r.studentAlumniId || <span className="muted">—</span> },
+    { key: 'program', label: 'Program', optional: true, wrap: true, render: (r) => r.collegeDepartmentProgram || <span className="muted">—</span> },
+    { key: 'year', label: 'Class of', optional: true, render: (r) => r.graduationYear || <span className="muted">—</span> },
+    { key: 'status', label: 'Record', render: (r) => <Pill tone={statusTone(r.recordStatus)}>{RECORD_STATUS_LABELS[r.recordStatus] || r.recordStatus}</Pill> }
+  ];
 
   return (
-    <section className="card">
-      <div className="card-heading">
-        <div><h2>Record Lookup</h2><p className="muted">Search private records by name, student / alumni ID, program, or graduation year. Every record you open is logged.</p></div>
-      </div>
-      <form className="lookup-form" onSubmit={search}>
-        <label>Name, ID, or program<input value={q} onChange={(e) => setQ(e.target.value)} placeholder="At least 2 characters" /></label>
-        <label>Graduation year<input type="number" value={graduationYear} onChange={(e) => setGraduationYear(e.target.value)} /></label>
-        <button type="submit" disabled={busy || (q.trim().length < 2 && !graduationYear)}>Search</button>
-      </form>
-      {results && (results.results.length === 0 ? <p className="empty">No matching records.</p> : (
-        <>
-          <ul className="list">
-            {results.results.map((row) => (
-              <li key={row.userId}>
-                <button type="button" className="list-row as-button" onClick={() => setSelected(row.userId)}>
-                  <span>
-                    <strong>{row.name || 'Name not entered'}</strong>
-                    <small>{[row.studentAlumniId, row.collegeDepartmentProgram, row.graduationYear && `Class of ${row.graduationYear}`].filter(Boolean).join(' · ')}</small>
-                  </span>
-                  <Pill tone={statusTone(row.recordStatus)}>{RECORD_STATUS_LABELS[row.recordStatus] || row.recordStatus}</Pill>
-                </button>
-              </li>
-            ))}
-          </ul>
-          {results.truncated && <p className="muted small">Showing the first 25 matches. Narrow the search to find a specific record.</p>}
-        </>
-      ))}
-    </section>
+    <>
+      <section className="dash-panel queue-panel" aria-labelledby="lookup-title">
+        <div className="queue-head">
+          <div>
+            <h2 id="lookup-title">Search records</h2>
+            <p className="queue-lead">Search by name, student / alumni ID, program or graduation year. Open a record only when your work needs it: every record you open is logged with your name.</p>
+          </div>
+        </div>
+        <form className="lookup-form" onSubmit={search}>
+          <label>Name, ID or program<input type="search" value={q} onChange={(e) => setQ(e.target.value)} placeholder="At least 2 characters" /></label>
+          <label>Graduation year<input type="number" value={graduationYear} onChange={(e) => setGraduationYear(e.target.value)} /></label>
+          <button type="submit" disabled={busy || (q.trim().length < 2 && !graduationYear)}><Search aria-hidden="true" /> {busy ? 'Searching…' : 'Search'}</button>
+        </form>
+        {results && (
+          <div className="lookup-results">
+            <p className="queue-count" role="status">{results.results.length === 0 ? 'No matching records. Check the spelling, or search by ID instead.' : `${results.results.length}${results.truncated ? '+' : ''} matching record${results.results.length === 1 ? '' : 's'}`}</p>
+            {results.results.length > 0 && <QueueTable caption="Matching records" columns={columns} rows={results.results} rowKey={(r) => r.userId}
+              openPrefix="Open the record of" onOpen={(r) => setSelected({ id: r.userId, name: r.name })} />}
+            {results.truncated && <p className="muted small">Showing the first 25 matches. Narrow the search to find a specific record.</p>}
+          </div>
+        )}
+      </section>
+      {selected && (
+        <Drawer label={`Record of ${selected.name || 'a user'}`} onClose={close}>
+          <RecordLookupDetail userId={selected.id} currentUser={currentUser} setMessage={setMessage} onClose={close} />
+        </Drawer>
+      )}
+    </>
   );
 }

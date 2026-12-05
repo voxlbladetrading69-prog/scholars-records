@@ -306,7 +306,7 @@ export function displayValue(key, value) {
 }
 
 export function humanize(action) {
-  return action.replace(/_/g, ' ').replace(/^./, (char) => char.toUpperCase());
+  return action.replace(/_/g, ' ').replace(/\bmfa\b/gi, 'MFA').replace(/^./, (char) => char.toUpperCase());
 }
 
 /** "feeAmount" → "Fee amount", "request_type" → "Request type". */

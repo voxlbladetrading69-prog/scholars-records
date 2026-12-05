@@ -284,6 +284,31 @@ Plan revised to use the design skills at every step (`UI Redesign Brief.md`, sec
   - Both looks, 1366px and 375px. axe-core shows 0 violations on My requests, Account and Overview.
 - **Not changed:** the request detail opens inline, not in a side drawer as the brief suggested. Inline works the same way on phones and keeps the history next to its row.
 
+## UI redesign, day 6: Staff and Super Admin screens (December 6)
+
+- **New shared components (`components/ui.jsx`), styled in the new `staff.css`:**
+  - `StatCards`: counts that double as filters. Each card is a toggle button (`aria-pressed`). Payment and fee counts are amber, Not Collected is red.
+  - `QueueTable`: a work queue as a table with a sticky header inside its own scroll area. The first cell is a real button ("Open …", with a hidden prefix), and a click anywhere else on the row opens it too. Columns marked optional hide at 700px and below, and the reference cell then shows the type on a second line. The plain variant (audit log) has no open button, and its scroll area can take keyboard focus.
+  - `Drawer`: a side panel built on `<dialog>` and `showModal`. Focus moves in and Tab stays inside it. Escape or a click on the backdrop closes it, and focus goes back to the row.
+- **Account Requests and File Requests:** each has a "Queue" panel with stat cards, view tabs and a queue table. The request detail opens in a drawer with a Close button. History lines read "date, by actor", with the reason on its own line. File Requests keeps Mine, Handled and Closed under "More views", next to Include archived, and shows the Pickup Date or Payment column depending on the view.
+- **Record Lookup:** a "Search records" panel with a searching state. Results show in a queue table (name, ID, program, class of, record), and the record opens in a drawer.
+- **Announcements and Closure days:** empty-state text, Plus icons, and meta sentences without " · ". Archive is a secondary button. Each closure shows a date tile.
+- **Super Admin:**
+  - Staff Accounts lists "Staff and Super Admins" first: role and suspended pills, and permission chips. "Give someone the Staff role" uses a permission fieldset.
+  - Removing a Staff member now asks first: "Remove X from Staff? They are signed out, their staff tools close, and any file requests they claimed go back to Pending. Their User account stays, and you can give the role again later." This matches what `/api/staff/remove` does.
+  - The audit log is a plain queue table. System Settings has one section per topic, including a new "Pickup, archive and retention" section, and a save bar with "Discard changes".
+- **Copy:** small labels (`.detail-kind`) replace the uppercase eyebrows on the Staff notice and the public pages. "MFA" is written in capitals.
+- **`ui-review` findings, all fixed:**
+  - At 375px the File Requests view tabs widened the page to 446px. The tab text now wraps, and every Staff and Super Admin page fits 375px.
+  - Removing a Staff member took one click. It now asks first, as above.
+  - axe flagged the audit table's scroll area, which keyboard users couldn't reach. It can take focus now.
+  - axe flagged on phones that the open button's accessible name didn't match its text (`label-content-name-mismatch`). The button now uses a hidden prefix in place of `aria-label`.
+- **Checked:**
+  - Signed in as Rhea, Felix, Nina and the Super Admin, in both looks at 1024 to 1366px and at 375px.
+  - The drawer: focus moves in, Escape closes it, and focus returns to the row.
+  - axe-core shows 0 violations on every Staff and Super Admin page. On phones the check covered the queues and Record Lookup with results.
+- **Local only:** the Super Admin account (`it-admin@example.test`) and the extra seed data (account and file requests, announcements, closures) exist only in the local test database. They were made with synthetic people through the API.
+
 ## Deferred (decided December 4; do before handling real alumni data at scale)
 
 - **Own email domain:** Gmail SMTP works, but a school or own domain (with SPF/DKIM) would keep messages out of spam and look more official.

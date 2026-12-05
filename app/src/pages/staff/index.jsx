@@ -2,6 +2,8 @@ import React, { useState } from 'react';
 import { api } from '../../lib/api.js';
 import { StaffAccountsPanel, AuditLogPanel, SystemSettingsPanel } from '../admin.jsx';
 import { AccountRequestsPanel } from './account-requests.jsx';
+import '../../dashboard.css';
+import '../../staff.css';
 import { AnnouncementsPanel } from './announcements.jsx';
 import { ClosureDaysPanel } from './closures.jsx';
 import { FileRequestsPanel } from './file-requests.jsx';
@@ -21,7 +23,7 @@ export function ConfidentialityNotice({ user, setUser, setMessage }) {
   }
   return (
     <section className="card">
-      <p className="eyebrow">YOU NOW HAVE STAFF ACCESS</p>
+      <p className="detail-kind">You now have Staff access</p>
       <h2>Confidentiality and data handling</h2>
       <p>{user.firstName ? `${user.firstName}, the` : 'The'} Super Admin has given your account the Staff role{user.positionTitle ? ` (${user.positionTitle})` : ''}. Before your staff tools open, read and acknowledge how you must handle the records you will see.</p>
       <ul>

@@ -1,8 +1,9 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { LoadingCard } from '../components/ui.jsx';
+import { RefreshCw, Save, ShieldPlus } from 'lucide-react';
+import { LoadingCard, Pill, QueueTable } from '../components/ui.jsx';
 import { api, post } from '../lib/api.js';
-import { PERMISSIONS, DEFAULT_PERMISSIONS, ROLE_LABELS, WEEKDAY_NAMES, humanize } from '../lib/format.js';
-import { SuspendControl, AuditEntries } from './staff/account-requests.jsx';
+import { PERMISSIONS, DEFAULT_PERMISSIONS, ROLE_LABELS, WEEKDAY_NAMES, humanize, formatDate, auditSummary } from '../lib/format.js';
+import { SuspendControl } from './staff/account-requests.jsx';
 
 export function PermissionPicker({ value, onChange }) {
   function toggle(key, checked) {
@@ -47,11 +48,17 @@ export function StaffAccountsPanel({ currentUser, setMessage }) {
   }
 
   return (
-    <section className="card">
-      <div className="card-heading">
-        <div><h2>Staff Accounts</h2><p className="muted">Give the Staff role to an existing active, email-verified account.</p></div>
-        <button type="button" className="secondary" onClick={load}>Refresh</button>
+    <>
+    <section className="dash-panel queue-panel" aria-labelledby="staff-list-title">
+      <div className="queue-head">
+        <div><h2 id="staff-list-title">Staff and Super Admins</h2><p className="queue-lead">Each Staff member sees only the tools their permissions open. The Super Admin role is permanent.</p></div>
+        <button type="button" className="secondary" onClick={load}><RefreshCw aria-hidden="true" /> Refresh</button>
       </div>
+      <StaffList elevated={elevated} currentUser={currentUser} editing={editing} setEditing={setEditing} editPermissions={editPermissions} setEditPermissions={setEditPermissions} password={password} setPassword={setPassword} run={run} load={load} setMessage={setMessage} />
+    </section>
+    <section className="dash-panel queue-panel" aria-labelledby="staff-assign-title">
+      <h2 id="staff-assign-title">Give someone the Staff role</h2>
+      <p className="queue-lead">Choose an existing account that is active and has a confirmed email. There are no separate Staff sign-ups.</p>
       <div className="form">
         <label>Account
           <select value={selected} onChange={(e) => setSelected(e.target.value)}>
@@ -60,34 +67,53 @@ export function StaffAccountsPanel({ currentUser, setMessage }) {
           </select>
         </label>
         <label>Position / title (optional)<input value={positionTitle} onChange={(e) => setPositionTitle(e.target.value)} /></label>
-        <PermissionPicker value={permissions} onChange={setPermissions} />
-        <label>Your password (to confirm)<input type="password" value={password} onChange={(e) => setPassword(e.target.value)} /></label>
+        <fieldset className="permission-set"><legend>Permissions</legend><PermissionPicker value={permissions} onChange={setPermissions} /></fieldset>
+        <label>Your password (to confirm)<input type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="current-password" /></label>
         <div className="button-row">
-          <button type="button" disabled={!selected || !password} onClick={() => run('/staff/assign', { userId: selected, positionTitle, permissions, currentPassword: password }, () => { setSelected(''); setPositionTitle(''); setPermissions(DEFAULT_PERMISSIONS); })}>Assign Staff role</button>
+          <button type="button" disabled={!selected || !password} onClick={() => run('/staff/assign', { userId: selected, positionTitle, permissions, currentPassword: password }, () => { setSelected(''); setPositionTitle(''); setPermissions(DEFAULT_PERMISSIONS); })}><ShieldPlus aria-hidden="true" /> Give Staff role</button>
         </div>
       </div>
+    </section>
+    </>
+  );
+}
 
-      <h3>Staff and Super Admins</h3>
-      <ul className="list">
+function StaffList({ elevated, currentUser, editing, setEditing, editPermissions, setEditPermissions, password, setPassword, run, load, setMessage }) {
+  const [removing, setRemoving] = useState(null);
+  return (
+      <ul className="list staff-list">
         {elevated.map((account) => (
           <li key={account.id}>
             <div className="list-row">
               <span>
-                <strong>{account.firstName} {account.lastName} · {account.email}</strong>
-                <small>{ROLE_LABELS[account.role]}{account.accountStatus === 'suspended' ? ' · SUSPENDED' : ''}{account.positionTitle ? ` · ${account.positionTitle}` : ''}{account.role === 'staff' ? ` · ${PERMISSIONS.filter((p) => account.permissions[p.key]).map((p) => p.label).join(', ') || 'no permissions'}` : ''}{account.role === 'staff' && !account.confidentialityAcknowledged ? ' · notice not yet acknowledged' : ''}{account.role === 'super_admin' ? ' · permanent, cannot be removed or suspended' : ''}</small>
+                <strong className="staff-name">{account.firstName} {account.lastName}<Pill tone={account.role === 'super_admin' ? 'ok' : 'neutral'}>{ROLE_LABELS[account.role]}</Pill>{account.accountStatus === 'suspended' && <Pill tone="bad">Suspended</Pill>}{account.role === 'staff' && !account.confidentialityAcknowledged && <Pill tone="warn">Notice not acknowledged</Pill>}</strong>
+                <small>{account.email}{account.positionTitle ? `, ${account.positionTitle}` : ''}</small>
+                {account.role === 'staff' && (
+                  <span className="perm-chips" aria-label="Permissions">{PERMISSIONS.filter((p) => account.permissions[p.key]).map((p) => <span key={p.key} className="perm-chip">{p.label}</span>)}{!PERMISSIONS.some((p) => account.permissions[p.key]) && <span className="muted small">No permissions</span>}</span>
+                )}
+                {account.role === 'super_admin' && <small className="muted">Permanent: cannot be removed or suspended.</small>}
               </span>
               {account.role === 'staff' && account.id !== currentUser.id && (
                 <span className="button-row">
                   <button type="button" className="secondary" onClick={() => { setEditing(account.id); setEditPermissions(account.permissions); }}>Edit permissions</button>
-                  <button type="button" className="danger" onClick={() => run('/staff/remove', { userId: account.id })}>Remove Staff</button>
+                  <button type="button" className="danger" onClick={() => setRemoving(removing === account.id ? null : account.id)} aria-expanded={removing === account.id}>Remove Staff…</button>
                 </span>
               )}
             </div>
-            {account.role === 'staff' && account.id !== currentUser.id && <div className="inset"><SuspendControl userId={account.id} accountStatus={account.accountStatus} onDone={load} setMessage={setMessage} /></div>}
+            {removing === account.id && (
+              <div className="req-confirm staff-remove" role="group" aria-label={`Remove ${account.firstName} ${account.lastName} from Staff`}>
+                <p><strong>Remove {account.firstName} {account.lastName} from Staff?</strong> They are signed out, their staff tools close, and any file requests they claimed go back to Pending. Their User account stays, and you can give the role again later.</p>
+                <div className="button-row">
+                  <button type="button" className="danger" onClick={() => run('/staff/remove', { userId: account.id }, () => setRemoving(null))}>Remove from Staff</button>
+                  <button type="button" className="secondary" onClick={() => setRemoving(null)}>Keep as Staff</button>
+                </div>
+              </div>
+            )}
+            {account.role === 'staff' && account.id !== currentUser.id && <div className="staff-suspend"><SuspendControl userId={account.id} accountStatus={account.accountStatus} onDone={load} setMessage={setMessage} /></div>}
             {editing === account.id && (
               <div className="form inset">
-                <PermissionPicker value={editPermissions} onChange={setEditPermissions} />
-                <label>Your password (to confirm)<input type="password" value={password} onChange={(e) => setPassword(e.target.value)} /></label>
+                <fieldset className="permission-set"><legend>Permissions</legend><PermissionPicker value={editPermissions} onChange={setEditPermissions} /></fieldset>
+                <label>Your password (to confirm)<input type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="current-password" /></label>
                 <div className="button-row">
                   <button type="button" disabled={!password} onClick={() => run('/staff/permissions', { userId: account.id, permissions: editPermissions, currentPassword: password }, () => setEditing(null))}>Save permissions</button>
                   <button type="button" className="secondary" onClick={() => setEditing(null)}>Cancel</button>
@@ -97,7 +123,6 @@ export function StaffAccountsPanel({ currentUser, setMessage }) {
           </li>
         ))}
       </ul>
-    </section>
   );
 }
 
@@ -114,10 +139,10 @@ export function AuditLogPanel({ setMessage }) {
     catch (error) { setMessage(error.message); }
   }
   return (
-    <section className="card">
-      <div className="card-heading">
-        <div><h2>System-wide audit log</h2><p className="muted">Every important action, newest first. Entries cannot be edited or deleted, and there is no export.</p></div>
-        <button type="button" className="secondary" onClick={load}>Refresh</button>
+    <section className="dash-panel queue-panel" aria-labelledby="audit-title">
+      <div className="queue-head">
+        <div><h2 id="audit-title">Every action, newest first</h2><p className="queue-lead">Entries can’t be edited or deleted, and there is no export.</p></div>
+        <button type="button" className="secondary" onClick={load}><RefreshCw aria-hidden="true" /> Refresh</button>
       </div>
       <div className="form-row filters">
         <label>Action
@@ -135,8 +160,15 @@ export function AuditLogPanel({ setMessage }) {
         <label>From<input type="date" value={filters.from} onChange={(e) => setFilters({ ...filters, from: e.target.value })} /></label>
         <label>To<input type="date" value={filters.to} onChange={(e) => setFilters({ ...filters, to: e.target.value })} /></label>
       </div>
-      <AuditEntries entries={data.entries} />
-      {data.nextBefore && <div className="button-row"><button type="button" className="secondary" onClick={more}>Load older entries</button></div>}
+      <QueueTable caption="Audit log" rows={data.entries} rowKey={(entry) => entry.id} empty="No entries match these filters."
+        onOpen={() => {}} columns={[
+          { key: 'when', label: 'When', render: (e) => <time dateTime={e.createdAt}>{formatDate(e.createdAt)}</time> },
+          { key: 'action', label: 'Action', render: (e) => <strong>{humanize(e.action)}</strong> },
+          { key: 'actor', label: 'By', render: (e) => e.actor },
+          { key: 'target', label: 'Target', optional: true, render: (e) => e.targetType ? e.targetType.replace(/_/g, ' ') : <span className="muted">—</span> },
+          { key: 'detail', label: 'Details', optional: true, wrap: true, render: (e) => auditSummary(e) || <span className="muted">—</span> }
+        ]} plain />
+      {data.nextBefore && <div className="button-row queue-more"><button type="button" className="secondary" onClick={more}>Load older entries</button></div>}
     </section>
   );
 }
@@ -195,13 +227,13 @@ export function SystemSettingsPanel({ setMessage }) {
     finally { setBusy(false); }
   }
   return (
-    <section className="card">
-      <h2>System settings</h2>
-      <p className="muted">Changes apply immediately and are written to the audit log. Times are in {form.timeZone}.</p>
+    <section className="dash-panel queue-panel settings-panel" aria-labelledby="settings-title">
+      <h2 id="settings-title">Office and request settings</h2>
+      <p className="queue-lead">Changes apply as soon as you save, and each one is written to the audit log. Times are in {form.timeZone}.</p>
       <form className="form" onSubmit={save}>
-        <fieldset className="form-section">
+        <fieldset className="form-section settings-section">
           <legend>Office hours</legend>
-          <p className="muted small">Users see these on the file request form. Pickup Dates can fall only on open days. Add a break to split a day into two sessions.</p>
+          <p className="muted small">Users see these on the landing page, their dashboard and the document request form. Pickup Dates can fall only on open days. Add a break to split a day into two sessions.</p>
           <div className="hours-table">
             {[1, 2, 3, 4, 5, 6, 0].map((day) => {
               const sessions = schedule[day] || [];
@@ -227,8 +259,8 @@ export function SystemSettingsPanel({ setMessage }) {
             })}
           </div>
         </fieldset>
-        <fieldset className="form-section">
-          <legend>File request fees and payment</legend>
+        <fieldset className="form-section settings-section">
+          <legend>Document fees and payment</legend>
           <p className="muted small">The site never takes payments. Requesters pay the University (cashier or its own payment portal), then enter their official receipt number, and Staff confirm it. Leave a fee empty to have Staff set the amount for each request. "Other" documents are always set by Staff.</p>
           <div className="form-row">
             <label>Transcript of Records, per copy (PHP)<input type="number" min={0} step="0.01" value={fees.transcript ?? ''} onChange={(e) => setFee('transcript', e.target.value)} placeholder="Staff set it" /></label>
@@ -238,6 +270,8 @@ export function SystemSettingsPanel({ setMessage }) {
           <label>Payment page link (optional)<input type="url" value={form.paymentUrl} onChange={(e) => setForm({ ...form, paymentUrl: e.target.value })} placeholder="https://" /><small>For example, the University's online payment portal. Must start with https://.</small></label>
           {numberField('processingDays', rules.processing_days, 'Regular processing time (working days)', 'Counted from payment confirmation, skipping closed days. Used for the estimated ready date.')}
         </fieldset>
+        <fieldset className="form-section settings-section">
+          <legend>Pickup, archive and retention</legend>
         <div className="form-row">
           {numberField('pickupWindowDays', rules.pickup_window_days, 'Pickup window (days)', 'After the Pickup Date, then Not Collected.')}
           {numberField('archiveAfterDays', rules.archive_after_days, 'Archive after (days)', 'In a final status.')}
@@ -246,8 +280,11 @@ export function SystemSettingsPanel({ setMessage }) {
           {numberField('documentRetentionDays', rules.document_retention_days, 'Document retention (days)', 'After a final decision. Confirmed default: 90.')}
           {numberField('dataCopyDays', rules.data_copy_days, 'Data copy available (days)', 'How long a user can download their copy.')}
         </div>
-        <label>Your password<input type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="current-password" /></label>
-        <div className="button-row"><button type="submit" disabled={busy || !password}>Save settings</button><button type="button" className="secondary" onClick={load}>Reset</button></div>
+        </fieldset>
+        <div className="settings-save">
+        <label>Your password (to confirm)<input type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="current-password" /></label>
+        <div className="button-row"><button type="submit" disabled={busy || !password}><Save aria-hidden="true" /> {busy ? 'Saving…' : 'Save settings'}</button><button type="button" className="secondary" onClick={load}>Discard changes</button></div>
+        </div>
       </form>
       <RetentionTool setMessage={setMessage} />
     </section>

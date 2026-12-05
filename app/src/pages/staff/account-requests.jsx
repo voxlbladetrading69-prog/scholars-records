@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Pill, LoadingCard, ViewSwitcher } from '../../components/ui.jsx';
+import { RefreshCw, X } from 'lucide-react';
+import { Pill, LoadingCard, ViewSwitcher, StatCards, QueueTable, Drawer } from '../../components/ui.jsx';
 import { api, post } from '../../lib/api.js';
 import { REQUEST_STATUS_LABELS, REQUEST_TYPE_LABELS, METHOD_LABELS, formatDate, statusTone, formatBytes, displayValue, humanize, auditSummary, recordRows, ACCOUNT_TYPE_FILTERS, STAFF_VIEWS } from '../../lib/format.js';
 
@@ -40,13 +41,13 @@ export function RequestDetail({ requestId, currentUser, onClose, onChanged, setM
     <section className="card">
       <div className="card-heading">
         <div>
-          <p className="eyebrow">VERIFICATION REQUEST</p>
+          <p className="detail-kind">Verification request</p>
           <h2>{request.reference_number}</h2>
-          <p className="muted">{user.first_name} {user.last_name} · {user.email}</p>
+          <p className="detail-person"><strong>{user.first_name} {user.last_name}</strong><span>{user.email}</span></p>
         </div>
-        <div className="button-row">
+        <div className="detail-head-actions">
           <Pill tone={statusTone(request.status)}>{REQUEST_STATUS_LABELS[request.status]}</Pill>
-          <button type="button" className="secondary" onClick={onClose}>Close</button>
+          <button type="button" className="secondary" onClick={onClose}><X aria-hidden="true" /> Close</button>
         </div>
       </div>
 
@@ -72,7 +73,7 @@ export function RequestDetail({ requestId, currentUser, onClose, onChanged, setM
 
           <h3>Timeline</h3>
           <ol className="timeline-list">
-            {events.map((event, index) => <li key={index}><strong>{REQUEST_STATUS_LABELS[event.to_status]}</strong><small>{formatDate(event.created_at)} · {event.actor}{event.reason ? ` · ${event.reason}` : ''}</small></li>)}
+            {events.map((event, index) => <li key={index}><strong>{REQUEST_STATUS_LABELS[event.to_status]}</strong><small>{formatDate(event.created_at)}, by {event.actor}</small>{event.reason && <small className="timeline-reason">{event.reason}</small>}</li>)}
           </ol>
         </div>
       </div>
@@ -248,35 +249,41 @@ export function AccountRequestsPanel({ currentUser, setMessage }) {
   useEffect(() => { load(); }, [load]);
 
   const close = () => { setSelected(null); load(); };
-  if (selected?.type === 'verification') return <RequestDetail requestId={selected.id} currentUser={currentUser} onClose={close} onChanged={load} setMessage={setMessage} />;
-  if (selected) return <AccountRequestDetail requestId={selected.id} currentUser={currentUser} onClose={close} onChanged={load} setMessage={setMessage} />;
+  const totalOpen = Object.values(openCounts).reduce((sum, n) => sum + (n || 0), 0);
+  const columns = [
+    { key: 'ref', label: 'Reference', render: (r) => <>{r.reference_number}{' '}<span className="queue-sub queue-phone">{REQUEST_TYPE_LABELS[r.request_type]}</span></> },
+    { key: 'type', label: 'Request', optional: true, render: (r) => REQUEST_TYPE_LABELS[r.request_type] },
+    { key: 'person', label: 'Person', render: (r) => r.account_status === 'deactivated' ? <span className="muted">Deleted user</span> : `${r.first_name} ${r.last_name}` },
+    { key: 'detail', label: 'Details', optional: true, wrap: true, render: (r) => <>{r.request_type === 'verification' ? METHOD_LABELS[r.verification_method] : r.correction_field_label || '—'}{r.resubmission_blocked && <Pill tone="bad">Resubmission blocked</Pill>}</> },
+    { key: 'date', label: 'Submitted', optional: true, render: (r) => <time dateTime={r.created_at}>{formatDate(r.created_at)}</time> },
+    { key: 'status', label: 'Status', render: (r) => <Pill tone={statusTone(r.status)}>{REQUEST_STATUS_LABELS[r.status]}</Pill> }
+  ];
 
   return (
-    <section className="card">
-      <div className="card-heading">
-        <div><h2>Account Requests</h2><p className="muted">Verification, correction, deletion, and copy-of-data requests, oldest first. Not claimed: the first decision saved wins. Your own requests never appear here.</p></div>
-        <button type="button" className="secondary" onClick={load}>Refresh</button>
-      </div>
-      <div className="filter-bar">
+    <>
+      <section className="dash-panel queue-panel" aria-labelledby="account-queue-title">
+        <div className="queue-head">
+          <div>
+            <h2 id="account-queue-title">Queue</h2>
+            <p className="queue-lead">Oldest first. These are not claimed: the first decision saved counts. Your own requests never appear here.</p>
+          </div>
+          <button type="button" className="secondary" onClick={load}><RefreshCw aria-hidden="true" /> Refresh</button>
+        </div>
+        <StatCards label="Request type (open requests)" value={type} onChange={setType}
+          items={ACCOUNT_TYPE_FILTERS.map((item) => ({ key: item.key, label: item.key ? item.label : 'All open', count: item.key ? (openCounts[item.key] || 0) : totalOpen }))} />
         <ViewSwitcher label="Show" groups={[{ options: STAFF_VIEWS }]} value={view} onChange={setView} />
-        <ViewSwitcher label="Request type" compact groups={[{ options: ACCOUNT_TYPE_FILTERS.map((item) => ({ ...item, count: item.key ? openCounts[item.key] : 0 })) }]} value={type} onChange={setType} />
-      </div>
-      {requests.length === 0 ? <p className="empty">No requests here.</p> : (
-        <ul className="list">
-          {requests.map((request) => (
-            <li key={request.id}>
-              <button type="button" className="list-row as-button" onClick={() => setSelected({ id: request.id, type: request.request_type })}>
-                <span>
-                  <strong>{request.reference_number} · {REQUEST_TYPE_LABELS[request.request_type]} · {request.account_status === 'deactivated' ? 'Deleted user' : `${request.first_name} ${request.last_name}`}</strong>
-                  <small>{request.request_type === 'verification' ? METHOD_LABELS[request.verification_method] : request.correction_field_label || REQUEST_TYPE_LABELS[request.request_type]} · {formatDate(request.created_at)}{request.resubmission_blocked ? ' · resubmission blocked' : ''}</small>
-                </span>
-                <Pill tone={statusTone(request.status)}>{REQUEST_STATUS_LABELS[request.status]}</Pill>
-              </button>
-            </li>
-          ))}
-        </ul>
+        <QueueTable caption="Account requests" columns={columns} rows={requests} rowKey={(r) => r.id}
+          onOpen={(r) => setSelected({ id: r.id, type: r.request_type, ref: r.reference_number })}
+          empty={view === 'open' ? 'Nothing to review. New requests appear here oldest first.' : 'No requests here.'} />
+      </section>
+      {selected && (
+        <Drawer label={`Request ${selected.ref}`} onClose={close}>
+          {selected.type === 'verification'
+            ? <RequestDetail requestId={selected.id} currentUser={currentUser} onClose={close} onChanged={load} setMessage={setMessage} />
+            : <AccountRequestDetail requestId={selected.id} currentUser={currentUser} onClose={close} onChanged={load} setMessage={setMessage} />}
+        </Drawer>
       )}
-    </section>
+    </>
   );
 }
 
@@ -286,7 +293,7 @@ export function AuditEntries({ entries }) {
     <ol className="audit-list">
       {entries.map((entry) => (
         <li key={entry.id}>
-          <div><strong>{humanize(entry.action)}</strong><small>{formatDate(entry.createdAt)} · {entry.actor}{entry.targetType ? ` · ${entry.targetType.replace(/_/g, ' ')}` : ''}</small></div>
+          <div><strong>{humanize(entry.action)}</strong><small>{formatDate(entry.createdAt)}, by {entry.actor}{entry.targetType ? `, on a ${entry.targetType.replace(/_/g, ' ')}` : ''}</small></div>
           {auditSummary(entry) && <p className="muted small">{auditSummary(entry)}</p>}
         </li>
       ))}
@@ -337,13 +344,13 @@ export function AccountRequestDetail({ requestId, currentUser, onClose, onChange
     <section className="card">
       <div className="card-heading">
         <div>
-          <p className="eyebrow">{REQUEST_TYPE_LABELS[request.request_type].toUpperCase()} REQUEST</p>
+          <p className="detail-kind">{REQUEST_TYPE_LABELS[request.request_type]} request</p>
           <h2>{request.reference_number}</h2>
-          <p className="muted">{deleted ? 'Deleted user' : `${user.first_name} ${user.last_name} · ${user.email}`}</p>
+          <p className="detail-person">{deleted ? <strong>Deleted user</strong> : <><strong>{user.first_name} {user.last_name}</strong><span>{user.email}</span></>}</p>
         </div>
-        <div className="button-row">
+        <div className="detail-head-actions">
           <Pill tone={statusTone(request.status)}>{REQUEST_STATUS_LABELS[request.status] || request.status}</Pill>
-          <button type="button" className="secondary" onClick={onClose}>Close</button>
+          <button type="button" className="secondary" onClick={onClose}><X aria-hidden="true" /> Close</button>
         </div>
       </div>
 

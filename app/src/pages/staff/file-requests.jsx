@@ -1,7 +1,8 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Pill, LoadingCard, ViewSwitcher, PickupDateField } from '../../components/ui.jsx';
+import { RefreshCw, X } from 'lucide-react';
+import { Pill, LoadingCard, ViewSwitcher, PickupDateField, StatCards, QueueTable, Drawer } from '../../components/ui.jsx';
 import { api, post } from '../../lib/api.js';
-import { formatDate, FILE_STATUS_LABELS, FILE_EVENT_LABELS, formatDay, formatPeso, STAFF_PAYMENT_LABELS, paymentTone, statusTone, PAYMENT_DONE, pickupDateHint, FILE_VIEWS, FILE_VIEW_GROUPS } from '../../lib/format.js';
+import { formatDate, FILE_STATUS_LABELS, FILE_EVENT_LABELS, formatDay, formatPeso, STAFF_PAYMENT_LABELS, paymentTone, statusTone, PAYMENT_DONE, pickupDateHint, FILE_VIEWS } from '../../lib/format.js';
 import { AuditHistory } from './account-requests.jsx';
 
 /** Staff side: set or change the fee, and confirm or reject the receipt the requester sent. */
@@ -82,14 +83,14 @@ export function FileRequestDetail({ requestId, currentUser, meta, onClose, onCha
     <section className="card">
       <div className="card-heading">
         <div>
-          <p className="eyebrow">FILE REQUEST</p>
-          <h2>{summary.referenceNumber} · {summary.requestTypeLabel}</h2>
-          <p className="muted">Requested {formatDate(summary.createdAt)}{summary.claimedByName ? ` · Claimed by ${summary.claimedByMe ? 'you' : summary.claimedByName}` : ''}{summary.archived ? ' · archived' : ''}</p>
+          <p className="detail-kind">{summary.requestTypeLabel}</p>
+          <h2>{summary.referenceNumber}</h2>
+          <p className="detail-person"><span>Requested {formatDate(summary.createdAt)}.</span>{summary.claimedByName && <span>Claimed by {summary.claimedByMe ? 'you' : summary.claimedByName}.</span>}{summary.archived && <span>Archived.</span>}</p>
           {summary.pickupClosure && <p className="message message-bad">The office is closed on the Pickup Date ({summary.pickupClosure}). The user has been told they can come on the next office day; change the date below if needed.</p>}
         </div>
-        <div className="button-row">
+        <div className="detail-head-actions">
           <Pill tone={statusTone(status)}>{FILE_STATUS_LABELS[status]}</Pill>
-          <button type="button" className="secondary" onClick={onClose}>Back to list</button>
+          <button type="button" className="secondary" onClick={onClose}><X aria-hidden="true" /> Close</button>
         </div>
       </div>
 
@@ -124,8 +125,9 @@ export function FileRequestDetail({ requestId, currentUser, meta, onClose, onCha
             <ol className="timeline-list">
               {details.timeline.map((event, index) => (
                 <li key={index}>
-                  <strong>{FILE_EVENT_LABELS[event.action] || event.action}{event.pickupDate ? ` · ${formatDay(event.pickupDate)}` : ''}</strong>
-                  <small>{formatDate(event.createdAt)} · {event.actor}{event.reason ? ` · ${event.reason}` : ''}</small>
+                  <strong>{FILE_EVENT_LABELS[event.action] || event.action}{event.pickupDate ? `: ${formatDay(event.pickupDate)}` : ''}</strong>
+                  <small>{formatDate(event.createdAt)}, by {event.actor}</small>
+                  {event.reason && <small className="timeline-reason">{event.reason}</small>}
                 </li>
               ))}
             </ol>
@@ -227,43 +229,48 @@ export function FileRequestsPanel({ currentUser, setMessage }) {
   useEffect(() => { load(); }, [load]);
   useEffect(() => { api('/file-requests/meta').then(setMeta).catch(() => {}); }, []);
 
-  if (selected) return <FileRequestDetail requestId={selected} currentUser={currentUser} meta={meta} onClose={() => { setSelected(null); load(); }} onChanged={load} setMessage={setMessage} />;
+  const close = () => { setSelected(null); load(); };
+  const countOf = (key) => { const item = FILE_VIEWS.find((v) => v.key === key); return (item.countKey ? data.paymentCounts?.[item.countKey] : data.counts[item.key]) || 0; };
+  const cardKeys = ['pending', 'ongoing', 'ready_for_pickup', 'not_collected', 'payment', 'fee'];
+  const cards = cardKeys.map((key) => ({ key, label: FILE_VIEWS.find((v) => v.key === key).label, count: countOf(key), tone: ['payment', 'fee'].includes(key) && countOf(key) ? 'warn' : key === 'not_collected' && countOf(key) ? 'bad' : undefined }));
+  const otherViews = FILE_VIEWS.filter((v) => !cardKeys.includes(v.key)).map((v) => ({ ...v, count: data.counts[v.key] }));
+  const pickupView = ['ready_for_pickup', 'not_collected', 'closed', 'handled'].includes(view);
+  const columns = [
+    { key: 'ref', label: 'Reference', render: (r) => <>{r.referenceNumber}{' '}<span className="queue-sub queue-phone">{r.requestTypeLabel}</span></> },
+    { key: 'type', label: 'Document', optional: true, render: (r) => r.requestTypeLabel },
+    { key: 'date', label: 'Requested', optional: true, render: (r) => <time dateTime={r.createdAt}>{formatDate(r.createdAt)}</time> },
+    !pickupView && { key: 'payment', label: 'Payment', optional: true, render: (r) => ['pending', 'ongoing'].includes(r.status) && !PAYMENT_DONE.includes(r.paymentStatus) ? <Pill tone={paymentTone(r.paymentStatus)}>{STAFF_PAYMENT_LABELS[r.paymentStatus]}</Pill> : <span className="muted">{PAYMENT_DONE.includes(r.paymentStatus) ? 'Done' : '—'}</span> },
+    { key: 'who', label: 'Handled by', optional: true, render: (r) => r.claimedByName ? (r.claimedByMe ? 'You' : r.claimedByName) : <span className="muted">Not claimed</span> },
+    pickupView && { key: 'pickup', label: 'Pickup Date', optional: true, render: (r) => r.pickupDate && ['ready_for_pickup', 'not_collected'].includes(r.status) ? formatDay(r.pickupDate) : <span className="muted">—</span> },
+    { key: 'status', label: 'Status', render: (r) => <>{r.pickupClosure && <Pill tone="bad">Closed on Pickup Date</Pill>}<Pill tone={statusTone(r.status)}>{FILE_STATUS_LABELS[r.status]}</Pill>{r.archived && <Pill tone="neutral">Archived</Pill>}</> }
+  ].filter(Boolean);
 
   return (
-    <section className="card">
-      <div className="card-heading">
-        <div><h2>File Requests</h2><p className="muted">Oldest first. Claim a request to see its details; your own requests never appear here.</p></div>
-        <button type="button" className="secondary" onClick={load}>Refresh</button>
-      </div>
-      <ViewSwitcher label="Show" value={view} onChange={setView}
-        groups={FILE_VIEW_GROUPS.map((group) => ({ title: group.title, options: group.keys.map((key) => { const item = FILE_VIEWS.find((view) => view.key === key); return { ...item, count: item.countKey ? data.paymentCounts?.[item.countKey] : data.counts[item.key] }; }) }))} />
-      {data.flagged > 0 && <p className="message message-bad">{data.flagged} Ready for Pickup request{data.flagged === 1 ? ' has its' : 's have their'} Pickup Date on a published closure day. Open {data.flagged === 1 ? 'it' : 'them'} from Ready for Pickup to change the date.</p>}
-      {view !== 'closed' && <label className="check small"><input type="checkbox" checked={includeArchived} onChange={(e) => setIncludeArchived(e.target.checked)} /> Include archived</label>}
-      {data.requests.length === 0 ? <p className="empty">No requests here.</p> : (
-        <ul className="list">
-          {data.requests.map((request) => (
-            <li key={request.id}>
-              <button type="button" className="list-row as-button" onClick={() => setSelected(request.id)}>
-                <span>
-                  <strong>{request.referenceNumber} · {request.requestTypeLabel}</strong>
-                  <small>
-                    Requested {formatDate(request.createdAt)}
-                    {request.claimedByName ? ` · Claimed by ${request.claimedByMe ? 'you' : request.claimedByName}` : ''}
-                    {request.pickupDate && ['ready_for_pickup', 'not_collected'].includes(request.status) ? ` · Pickup ${formatDay(request.pickupDate)}` : ''}
-                    {request.archived ? ' · archived' : ''}
-                  </small>
-                </span>
-                <span className="button-row">
-                  {request.pickupClosure && <Pill tone="bad">Closed on Pickup Date</Pill>}
-                  {['pending', 'ongoing'].includes(request.status) && !PAYMENT_DONE.includes(request.paymentStatus) && <Pill tone={paymentTone(request.paymentStatus)}>{STAFF_PAYMENT_LABELS[request.paymentStatus]}</Pill>}
-                  <Pill tone={statusTone(request.status)}>{FILE_STATUS_LABELS[request.status]}</Pill>
-                </span>
-              </button>
-            </li>
-          ))}
-        </ul>
+    <>
+      <section className="dash-panel queue-panel" aria-labelledby="file-queue-title">
+        <div className="queue-head">
+          <div>
+            <h2 id="file-queue-title">Queue</h2>
+            <p className="queue-lead">Oldest first. Claim a request to see the requester’s details; one Staff member handles it from then on. Your own requests never appear here.</p>
+          </div>
+          <button type="button" className="secondary" onClick={load}><RefreshCw aria-hidden="true" /> Refresh</button>
+        </div>
+        <StatCards label="Queue and payments" items={cards} value={view} onChange={setView} />
+        <div className="queue-tools">
+          <ViewSwitcher label="More views" groups={[{ options: otherViews }]} value={view} onChange={setView} />
+          {view !== 'closed' && <label className="check small"><input type="checkbox" checked={includeArchived} onChange={(e) => setIncludeArchived(e.target.checked)} /> Include archived</label>}
+        </div>
+        {data.flagged > 0 && <p className="message message-bad">{data.flagged} Ready for Pickup request{data.flagged === 1 ? ' has its' : 's have their'} Pickup Date on a published closure day. Open {data.flagged === 1 ? 'it' : 'them'} from Ready for Pickup to change the date.</p>}
+        <QueueTable caption={`File requests: ${FILE_VIEWS.find((v) => v.key === view)?.label}`} columns={columns} rows={data.requests} rowKey={(r) => r.id}
+          onOpen={(r) => setSelected({ id: r.id, ref: r.referenceNumber })}
+          empty={view === 'pending' ? 'No pending requests. New ones appear here oldest first.' : 'No requests here.'} />
+        {currentUser.role === 'super_admin' && <div className="actions"><FileMaintenanceTool setMessage={setMessage} onRan={load} /></div>}
+      </section>
+      {selected && (
+        <Drawer label={`Request ${selected.ref}`} onClose={close}>
+          <FileRequestDetail requestId={selected.id} currentUser={currentUser} meta={meta} onClose={close} onChanged={load} setMessage={setMessage} />
+        </Drawer>
       )}
-      {currentUser.role === 'super_admin' && <div className="actions"><FileMaintenanceTool setMessage={setMessage} onRan={load} /></div>}
-    </section>
+    </>
   );
 }
