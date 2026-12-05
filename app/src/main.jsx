@@ -83,9 +83,10 @@ const USER_FILE_STATUS_LABELS = { ...FILE_STATUS_LABELS, ongoing: 'Processing' }
 const FILE_EVENT_LABELS = {
   created: 'Requested', claimed: 'Claimed', unclaimed: 'Unclaimed (back to Pending)', reassigned: 'Reassigned',
   ready_for_pickup: 'Ready for Pickup', pickup_date_changed: 'Pickup Date changed', released: 'Released',
-  not_collected: 'Not Collected', discarded: 'Discarded', cancelled: 'Cancelled'
+  not_collected: 'Not Collected', discarded: 'Discarded', cancelled: 'Cancelled',
+  fee_set: 'Fee set', payment_submitted: 'Receipt sent', payment_confirmed: 'Payment confirmed', payment_rejected: 'Receipt returned'
 };
-const USER_FILE_EVENT_LABELS = { ...FILE_EVENT_LABELS, claimed: 'Processing started', unclaimed: 'Back in the queue', reassigned: 'Processing' };
+const USER_FILE_EVENT_LABELS = { ...FILE_EVENT_LABELS, claimed: 'Processing started', unclaimed: 'Back in the queue', reassigned: 'Processing', fee_set: 'Fee set by the office', payment_rejected: 'Receipt not confirmed' };
 const WEEKDAY_NAMES = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 
 /** Formats a calendar date (YYYY-MM-DD) without shifting it across time zones. */
@@ -110,13 +111,45 @@ function formatClock(value) {
   return new Date(2000, 0, 1, hours, minutes).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
 }
 
+function sessionsText(sessions) {
+  return sessions.map(([open, close]) => `${formatClock(open)} to ${formatClock(close)}`).join(' and ');
+}
+
+/** "Monday to Friday, 8:00 AM to 12:00 PM and 1:30 PM to 5:00 PM; Saturday, 8:00 AM to 12:00 PM". Days with the same hours are grouped. */
 function officeHoursText(hours) {
   if (!hours) return '';
-  const days = [...hours.days].sort();
-  const contiguous = days.every((day, index) => index === 0 || day === days[index - 1] + 1);
-  const dayText = contiguous && days.length > 1 ? `${WEEKDAY_NAMES[days[0]]} to ${WEEKDAY_NAMES[days[days.length - 1]]}` : days.map((day) => WEEKDAY_NAMES[day]).join(', ');
-  return `${dayText}, ${formatClock(hours.open)} to ${formatClock(hours.close)}`;
+  const schedule = hours.schedule || Object.fromEntries((hours.days || []).map((day) => [day, [[hours.open, hours.close]]]));
+  const days = Object.keys(schedule).map(Number).sort((a, b) => a - b);
+  const groups = [];
+  for (const day of days) {
+    const key = JSON.stringify(schedule[day]);
+    const last = groups[groups.length - 1];
+    if (last && last.key === key && last.days[last.days.length - 1] === day - 1) last.days.push(day);
+    else groups.push({ key, days: [day], sessions: schedule[day] });
+  }
+  return groups.map((group) => {
+    const first = WEEKDAY_NAMES[group.days[0]];
+    const dayText = group.days.length === 1 ? first : group.days.length === 2 ? `${first} and ${WEEKDAY_NAMES[group.days[1]]}` : `${first} to ${WEEKDAY_NAMES[group.days[group.days.length - 1]]}`;
+    return `${dayText}, ${sessionsText(group.sessions)}`;
+  }).join('; ');
 }
+
+/** "Closed all day", "Open only 8:00 AM to 12:00 PM", or "Unavailable 2:00 PM to 4:00 PM". */
+function closureTimeText(closure) {
+  if (closure.kind === 'closed_between') return `Unavailable ${formatClock(closure.openTime)} to ${formatClock(closure.closeTime)}, open the rest of the day`;
+  if (!closure.fullDay) return `Open only ${formatClock(closure.openTime)} to ${formatClock(closure.closeTime)}`;
+  return 'Closed all day';
+}
+
+const PESO = new Intl.NumberFormat('en-PH', { style: 'currency', currency: 'PHP' });
+const formatPeso = (amount) => PESO.format(Number(amount || 0));
+
+const PAYMENT_LABELS = {
+  not_required: 'No fee', awaiting_assessment: 'Waiting for the fee', awaiting_payment: 'Waiting for payment',
+  proof_submitted: 'Receipt being checked', confirmed: 'Payment confirmed', waived: 'No fee'
+};
+const STAFF_PAYMENT_LABELS = { ...PAYMENT_LABELS, awaiting_assessment: 'Fee needed', proof_submitted: 'Payment to confirm' };
+const paymentTone = (status) => ({ confirmed: 'ok', waived: 'ok', not_required: 'neutral', proof_submitted: 'warn', awaiting_payment: 'warn', awaiting_assessment: 'neutral' }[status] || 'neutral');
 
 function statusTone(status) {
   if (['approved', 'completed', 'applied', 'ready_for_pickup', 'released'].includes(status)) return 'ok';
@@ -597,7 +630,92 @@ function DocumentsSection({ setMessage }) {
   );
 }
 
-function MyRequests({ requests, fileRequests = [], archivedCount = 0, includeArchived = false, onToggleArchived, onCancelFile, setMessage }) {
+/** The requester's side of the fee: what to pay, where, and the official receipt form. The site never takes payments. */
+function PaymentBox({ request, meta, onChanged, setMessage }) {
+  const [form, setForm] = useState({ reference: '', paidOn: '' });
+  const [busy, setBusy] = useState(false);
+  const status = request.paymentStatus;
+  const open = ['pending', 'ongoing'].includes(request.status);
+  if (!open && !['confirmed', 'proof_submitted'].includes(status)) return null;
+  if (status === 'not_required' && !request.estimatedReadyDate) return null;
+
+  async function send(event) {
+    event.preventDefault();
+    setBusy(true);
+    try { setMessage((await post(`/file-requests/${request.id}/payment`, form)).message); setForm({ reference: '', paidOn: '' }); await onChanged(); }
+    catch (error) { setMessage(error.message); }
+    finally { setBusy(false); }
+  }
+
+  const estimate = open && request.estimatedReadyDate && <p className="small"><strong>Estimated ready by {formatDay(request.estimatedReadyDate)}.</strong> You will see the Pickup Date here once your file is ready.</p>;
+  return (
+    <div className={`payment-box payment-${status}`}>
+      {status === 'awaiting_assessment' && <p className="small"><strong>Fee:</strong> the office will set the amount for this request. It will appear here, with how to pay.</p>}
+      {status === 'awaiting_payment' && (
+        <>
+          <p className="payment-amount"><span>Amount to pay</span><strong>{formatPeso(request.feeAmount)}</strong></p>
+          {request.paymentNote && <p className="message small">Note from the office: {request.paymentNote}</p>}
+          {meta?.paymentInstructions && <p className="small">{meta.paymentInstructions}</p>}
+          {meta?.paymentUrl && <p><a className="external-link" href={meta.paymentUrl} target="_blank" rel="noopener noreferrer">Open the University payment page (new tab)</a></p>}
+          <form className="form" onSubmit={send}>
+            <div className="form-row">
+              <label>Official receipt (OR) number<input required maxLength={60} value={form.reference} onChange={(e) => setForm({ ...form, reference: e.target.value })} /></label>
+              <label>Date paid<input type="date" required max={meta?.today} value={form.paidOn} onChange={(e) => setForm({ ...form, paidOn: e.target.value })} /></label>
+            </div>
+            <div className="button-row"><button disabled={busy}>{busy ? 'Sending…' : 'Send receipt details'}</button></div>
+          </form>
+          <p className="muted small">Processing starts after the office confirms your payment ({meta?.processingDays || 10} working days, regular processing).</p>
+        </>
+      )}
+      {status === 'proof_submitted' && <p className="small"><strong>Receipt sent</strong> (OR {request.paymentReference}, paid {formatDay(request.paymentPaidOn)}, {formatPeso(request.feeAmount)}). The office is checking it.</p>}
+      {status === 'confirmed' && <p className="small"><strong>Payment confirmed:</strong> {formatPeso(request.feeAmount)}, OR {request.paymentReference}.</p>}
+      {status === 'waived' && open && <p className="small"><strong>No fee</strong> for this request.</p>}
+      {estimate}
+    </div>
+  );
+}
+
+/** Staff side: set or change the fee, and confirm or reject the receipt the requester sent. */
+function StaffPaymentPanel({ summary, busy, act }) {
+  const [amount, setAmount] = useState('');
+  const [reason, setReason] = useState('');
+  const [rejectReason, setRejectReason] = useState('');
+  const status = summary.paymentStatus;
+  const open = ['pending', 'ongoing'].includes(summary.status);
+  return (
+    <div className="form inset">
+      <h3>Fee and payment</h3>
+      <dl className="rows">
+        <div><dt>Status</dt><dd><Pill tone={paymentTone(status)}>{STAFF_PAYMENT_LABELS[status] || status}</Pill></dd></div>
+        <div><dt>Amount</dt><dd>{summary.feeAmount === null ? 'Not set yet' : formatPeso(summary.feeAmount)}{summary.copies > 1 ? ` (${summary.copies} copies)` : ''}</dd></div>
+        {summary.paymentReference && <div><dt>OR number</dt><dd>{summary.paymentReference}</dd></div>}
+        {summary.paymentPaidOn && <div><dt>Date paid</dt><dd>{formatDay(summary.paymentPaidOn)}</dd></div>}
+        {summary.estimatedReadyDate && <div><dt>Estimated ready</dt><dd>{formatDay(summary.estimatedReadyDate)}</dd></div>}
+      </dl>
+      {open && status === 'proof_submitted' && (
+        <>
+          <p className="muted small">Check the OR number and amount against the cashier's or payment portal's records before confirming.</p>
+          <div className="button-row"><button type="button" disabled={busy} onClick={() => act('payment/confirm')}>Confirm payment</button></div>
+          <label>Or return it with a reason (shown to the requester)<input value={rejectReason} maxLength={500} onChange={(e) => setRejectReason(e.target.value)} placeholder="For example, no payment found for this OR number" /></label>
+          <div className="button-row"><button type="button" className="secondary" disabled={busy || !rejectReason.trim()} onClick={() => act('payment/reject', { reason: rejectReason })}>Return receipt</button></div>
+        </>
+      )}
+      {open && ['awaiting_assessment', 'awaiting_payment'].includes(status) && (
+        <>
+          <div className="form-row">
+            <label>{status === 'awaiting_assessment' ? 'Set the fee (PHP, total)' : 'Change the fee (PHP, total)'}<input type="number" min={0} step="0.01" value={amount} onChange={(e) => setAmount(e.target.value)} /><small>Enter 0 if there is no fee.</small></label>
+            <label>{status === 'awaiting_payment' ? 'Reason (required, shown to the requester)' : 'Note (optional, shown to the requester)'}<input value={reason} maxLength={300} onChange={(e) => setReason(e.target.value)} /></label>
+          </div>
+          <div className="button-row"><button type="button" disabled={busy || amount === '' || (status === 'awaiting_payment' && !reason.trim())} onClick={() => act('fee', { amount: Number(amount), reason })}>Save fee</button></div>
+        </>
+      )}
+      {open && !PAYMENT_DONE.includes(status) && <p className="muted small">The request can be marked Ready for Pickup only after the payment is confirmed.</p>}
+    </div>
+  );
+}
+const PAYMENT_DONE = ['not_required', 'confirmed', 'waived'];
+
+function MyRequests({ requests, fileRequests = [], archivedCount = 0, includeArchived = false, onToggleArchived, onCancelFile, setMessage, meta, onChanged }) {
   const [open, setOpen] = useState(null);
   return (
     <section className="card">
@@ -616,10 +734,11 @@ function MyRequests({ requests, fileRequests = [], archivedCount = 0, includeArc
                 <button type="button" className="list-row as-button" onClick={() => setOpen(open === request.id ? null : request.id)}>
                   <span>
                     <strong>{request.referenceNumber} · {request.requestTypeLabel}{request.copies > 1 ? ` × ${request.copies}` : ''}</strong>
-                    <small>Requested {formatDate(request.createdAt)}{request.pickupDate && ['ready_for_pickup', 'not_collected'].includes(request.status) ? ` · Pickup from ${formatDay(request.pickupDate)}` : ''}{request.archived ? ' · archived' : ''}</small>
+                    <small>Requested {formatDate(request.createdAt)}{request.pickupDate && ['ready_for_pickup', 'not_collected'].includes(request.status) ? ` · Pickup from ${formatDay(request.pickupDate)}` : ''}{['pending', 'ongoing'].includes(request.status) && !['not_required', 'waived'].includes(request.paymentStatus) ? ` · ${PAYMENT_LABELS[request.paymentStatus]}` : ''}{request.archived ? ' · archived' : ''}</small>
                   </span>
                   <Pill tone={statusTone(request.status)}>{USER_FILE_STATUS_LABELS[request.status]}</Pill>
                 </button>
+                <PaymentBox request={request} meta={meta} onChanged={onChanged} setMessage={setMessage} />
                 {open === request.id && (
                   <div className="timeline">
                     {request.description && <p className="muted small">Document needed: {request.description}</p>}
@@ -841,9 +960,9 @@ function ClosureDaysCard({ data, pickupDates = [] }) {
                 <li key={closure.id} className="list-row">
                   <span>
                     <strong>{closure.title}</strong>
-                    <small>{closureDates(closure)} · {closure.fullDay ? 'Closed all day' : `Open ${formatClock(closure.openTime)} to ${formatClock(closure.closeTime)} only`}{closure.details ? ` · ${closure.details}` : ''}</small>
+                    <small>{closureDates(closure)} · {closureTimeText(closure)}{closure.details ? ` · ${closure.details}` : ''}</small>
                   </span>
-                  {hitsPickup ? <Pill tone="bad">Affects your pickup</Pill> : <Pill tone={closure.fullDay ? 'warn' : 'neutral'}>{closure.fullDay ? 'Closed' : 'Reduced hours'}</Pill>}
+                  {hitsPickup ? <Pill tone="bad">Affects your pickup</Pill> : <Pill tone={closure.fullDay ? 'warn' : 'neutral'}>{closure.fullDay ? 'Closed' : closure.kind === 'closed_between' ? 'Partly unavailable' : 'Reduced hours'}</Pill>}
                 </li>
               );
             })}
@@ -864,7 +983,7 @@ function ClosureDaysCard({ data, pickupDates = [] }) {
               const weekday = new Date(`${day}T00:00:00`).getDay();
               const officeDay = data.officeHours.days.includes(weekday);
               const classes = ['calendar-cell', closure ? (closure.fullDay ? 'closed' : 'reduced') : '', !officeDay ? 'weekend' : '', day === data.today ? 'today' : '', pickupDates.includes(day) ? 'pickup' : ''].filter(Boolean).join(' ');
-              const label = `${formatDay(day)}${closure ? `: ${closure.title}${closure.fullDay ? ', closed' : `, open ${formatClock(closure.openTime)} to ${formatClock(closure.closeTime)}`}` : officeDay ? '' : ', office closed (weekend)'}${pickupDates.includes(day) ? ', your Pickup Date' : ''}`;
+              const label = `${formatDay(day)}${closure ? `: ${closure.title}, ${closureTimeText(closure).toLowerCase()}` : officeDay ? '' : ', office closed'}${pickupDates.includes(day) ? ', your Pickup Date' : ''}`;
               return <span key={day} className={classes} role="gridcell" aria-label={label} title={label}>{Number(day.slice(8))}</span>;
             })}
           </div>
@@ -890,7 +1009,7 @@ function PickupReminders({ fileRequests, meta, closures = [] }) {
             {request.pickupClosure && (
               <p className="prompt-reason"><strong>The office is closed on your Pickup Date</strong> ({request.pickupClosure}). You can pick up your file on the next office day{request.nextOfficeDay ? `, ${formatDay(request.nextOfficeDay)}` : ''}.</p>
             )}
-            {upcoming.length > 0 && <p className="small">Upcoming closures: {upcoming.map((closure) => `${closure.title} (${closureDates(closure)}${closure.fullDay ? '' : `, open ${formatClock(closure.openTime)}–${formatClock(closure.closeTime)}`})`).join('; ')}.</p>}
+            {upcoming.length > 0 && <p className="small">Upcoming closures: {upcoming.map((closure) => `${closure.title} (${closureDates(closure)}, ${closureTimeText(closure).toLowerCase()})`).join('; ')}.</p>}
           </div>
         </div>
       ))}
@@ -925,14 +1044,20 @@ function FileRequestForm({ meta, fileRequests, onCreated, setMessage }) {
   }
 
   if (!meta) return null;
+  const perCopy = form.requestType ? meta.fees?.[form.requestType] ?? null : undefined;
+  const copies = Math.max(1, Number(form.copies) || 1);
   return (
     <section className="card" id="file-request-form">
       <div className="card-heading">
         <div>
           <h2>Request a file</h2>
-          <p className="muted">Files are picked up at the Registrar / Alumni Office ({officeHoursText(meta.officeHours)}). You will be told the Pickup Date when your file is ready.</p>
+          <p className="muted">Regular processing takes about {meta.processingDays} working days after your payment is confirmed. Files are picked up at the Registrar / Alumni Office.</p>
         </div>
       </div>
+      <dl className="rows office-info">
+        <div><dt>Office hours</dt><dd>{officeHoursText(meta.officeHours)}</dd></div>
+        <div><dt>Processing</dt><dd>Regular, about {meta.processingDays} working days</dd></div>
+      </dl>
       <form className="form" onSubmit={submit}>
         <div className="form-row">
           <label>Document *
@@ -949,6 +1074,16 @@ function FileRequestForm({ meta, fileRequests, onCreated, setMessage }) {
           <label>Which document do you need? *<textarea required value={form.description} onChange={update('description')} /><small>The office may not be able to provide every document. If not, Staff will tell you why.</small></label>
         )}
         <label>Purpose (optional)<input value={form.purpose} onChange={update('purpose')} placeholder="For example, employment or further studies" /></label>
+        {form.requestType && (
+          <div className="fee-preview" role="status">
+            {perCopy === null
+              ? <p><strong>Fee:</strong> the office will tell you the amount after you submit. You pay once it is set.</p>
+              : perCopy === 0
+                ? <p><strong>No fee</strong> for this document.</p>
+                : <p><strong>Fee: {formatPeso(perCopy * copies)}</strong>{copies > 1 ? ` (${formatPeso(perCopy)} × ${copies} copies)` : ''}. You pay the University after you submit, then enter your official receipt number here.</p>}
+            <p className="muted small">If paid and confirmed today, your file would be ready around {formatDay(meta.estimatedReadyIfToday)}.</p>
+          </div>
+        )}
         <div className="button-row"><button disabled={busy || !form.requestType}>{busy ? 'Submitting…' : 'Submit request'}</button>{!form.requestType && <span className="button-hint">Choose a document first.</span>}</div>
       </form>
     </section>
@@ -976,7 +1111,8 @@ function UserArea({ user, page = 'overview', navigate, setMessage, showLoginProm
   }, []);
 
   async function cancelFile(request) {
-    if (!window.confirm(`Cancel ${request.referenceNumber}? You can make a new request later.`)) return;
+    const paid = ['proof_submitted', 'confirmed'].includes(request.paymentStatus);
+    if (!window.confirm(`Cancel ${request.referenceNumber}? You can make a new request later.${paid ? ' You already sent a payment: ask the Registrar / Alumni Office about a refund.' : ''}`)) return;
     try { setMessage((await post(`/file-requests/${request.id}/cancel`)).message); await reload(); }
     catch (error) { setMessage(error.message); await reload(); }
   }
@@ -1014,7 +1150,7 @@ function UserArea({ user, page = 'overview', navigate, setMessage, showLoginProm
         {approved
           ? <FileRequestForm meta={meta} fileRequests={state.fileRequests} onCreated={reload} setMessage={setMessage} />
           : user.role === 'user' && <RecordPrompt content={{ ...(prompt || {}), title: 'File requests are locked', body: ['submitted', 'under_review'].includes(state.recordStatus) ? 'You can request files as soon as Staff approve your record.' : 'You can request files once Staff approve your record. Finish and submit it first.' }} onAction={goToRecord} />}
-        <MyRequests requests={state.requests} fileRequests={state.fileRequests} archivedCount={state.archivedCount} includeArchived={includeArchived} onToggleArchived={setIncludeArchived} onCancelFile={cancelFile} setMessage={setMessage} />
+        <MyRequests requests={state.requests} fileRequests={state.fileRequests} archivedCount={state.archivedCount} includeArchived={includeArchived} onToggleArchived={setIncludeArchived} onCancelFile={cancelFile} setMessage={setMessage} meta={meta} onChanged={reload} />
       </>
     );
   }
@@ -1373,6 +1509,8 @@ const FILE_VIEWS = [
   { key: 'ongoing', label: 'Ongoing' },
   { key: 'ready_for_pickup', label: 'Ready for Pickup' },
   { key: 'not_collected', label: 'Not Collected' },
+  { key: 'payment', label: 'Payments to confirm', countKey: 'proof_submitted' },
+  { key: 'fee', label: 'Fee needed', countKey: 'awaiting_assessment' },
   { key: 'mine', label: 'My Claimed Requests' },
   { key: 'handled', label: 'Handled by Me' },
   { key: 'closed', label: 'Closed' }
@@ -1383,7 +1521,7 @@ function pickupDateHint(value, meta) {
   if (!value || !meta) return '';
   if (value < meta.today) return 'That date is in the past.';
   const [year, month, day] = value.split('-').map(Number);
-  if (!meta.officeHours.days.includes(new Date(year, month - 1, day).getDay())) return 'The office is closed that day. Choose a weekday.';
+  if (!meta.officeHours.days.includes(new Date(year, month - 1, day).getDay())) return 'The office is closed that day. Choose an office day.';
   if (meta.closedDates?.includes(value)) return 'The office is closed that day (published closure). Choose another day.';
   return '';
 }
@@ -1489,12 +1627,13 @@ function FileRequestDetail({ requestId, currentUser, meta, onClose, onChanged, s
       )}
 
       <div className="actions">
+        {(summary.paymentStatus !== 'not_required' || summary.feeAmount !== null) && <StaffPaymentPanel summary={summary} busy={busy} act={act} />}
         {status === 'ongoing' && summary.claimedByMe && (
           <div className="form inset">
             <h3>Mark Ready for Pickup</h3>
             <PickupDateField meta={meta} value={pickupDate} onChange={setPickupDate} />
             <div className="button-row">
-              <button type="button" disabled={busy || !pickupDate || Boolean(pickupDateHint(pickupDate, meta))} onClick={() => act('ready', { pickupDate })}>Mark Ready for Pickup</button>
+              <button type="button" disabled={busy || !pickupDate || Boolean(pickupDateHint(pickupDate, meta)) || !PAYMENT_DONE.includes(summary.paymentStatus)} onClick={() => act('ready', { pickupDate })}>Mark Ready for Pickup</button>
               <button type="button" className="secondary" disabled={busy} onClick={() => act('unclaim')}>Unclaim</button>
             </div>
           </div>
@@ -1592,7 +1731,7 @@ function FileRequestsPanel({ currentUser, setMessage }) {
       <div className="tabs">
         {FILE_VIEWS.map((item) => (
           <button key={item.key} type="button" aria-pressed={view === item.key} className={view === item.key ? 'tab active' : 'tab'} onClick={() => setView(item.key)}>
-            {item.label}{data.counts[item.key] ? ` (${data.counts[item.key]})` : ''}
+            {item.label}{(item.countKey ? data.paymentCounts?.[item.countKey] : data.counts[item.key]) ? ` (${item.countKey ? data.paymentCounts[item.countKey] : data.counts[item.key]})` : ''}
           </button>
         ))}
       </div>
@@ -1614,6 +1753,7 @@ function FileRequestsPanel({ currentUser, setMessage }) {
                 </span>
                 <span className="button-row">
                   {request.pickupClosure && <Pill tone="bad">Closed on Pickup Date</Pill>}
+                  {['pending', 'ongoing'].includes(request.status) && !PAYMENT_DONE.includes(request.paymentStatus) && <Pill tone={paymentTone(request.paymentStatus)}>{STAFF_PAYMENT_LABELS[request.paymentStatus]}</Pill>}
                   <Pill tone={statusTone(request.status)}>{FILE_STATUS_LABELS[request.status]}</Pill>
                 </span>
               </button>
@@ -1721,14 +1861,14 @@ function AnnouncementsPanel({ setMessage }) {
 /* ------------------------------------------------------------------ staff: closure days */
 
 const CLOSURE_VIEWS = [{ key: 'upcoming', label: 'Current and upcoming' }, { key: 'draft', label: 'Drafts' }, { key: 'past', label: 'Past' }, { key: 'cancelled', label: 'Cancelled' }];
-const EMPTY_CLOSURE = { title: '', details: '', startDate: '', endDate: '', fullDay: true, openTime: '08:00', closeTime: '12:00' };
+const EMPTY_CLOSURE = { title: '', details: '', startDate: '', endDate: '', kind: 'full_day', openTime: '08:00', closeTime: '12:00' };
 
 function ClosureEditor({ initial, today, onSaved, onCancel, setMessage }) {
-  const [form, setForm] = useState({ ...EMPTY_CLOSURE, ...(initial || {}), details: initial?.details || '', openTime: initial?.openTime || '08:00', closeTime: initial?.closeTime || '12:00' });
+  const [form, setForm] = useState({ ...EMPTY_CLOSURE, ...(initial || {}), kind: initial?.kind || (initial && !initial.fullDay ? 'open_only' : 'full_day'), details: initial?.details || '', openTime: initial?.openTime || (initial?.kind === 'closed_between' ? '14:00' : '08:00'), closeTime: initial?.closeTime || (initial?.kind === 'closed_between' ? '16:00' : '12:00') });
   const [busy, setBusy] = useState(false);
   const editing = Boolean(initial?.id);
   const update = (key) => (event) => setForm({ ...form, [key]: event.target.type === 'checkbox' ? event.target.checked : event.target.value });
-  const problem = !form.title.trim() ? 'Enter a title or reason.' : !form.startDate ? 'Choose a start date.' : form.endDate && form.endDate < form.startDate ? 'The end date is before the start date.' : !form.fullDay && form.closeTime <= form.openTime ? 'The closing time must be after the opening time.' : '';
+  const problem = !form.title.trim() ? 'Enter a title or reason.' : !form.startDate ? 'Choose a start date.' : form.endDate && form.endDate < form.startDate ? 'The end date is before the start date.' : form.kind !== 'full_day' && form.closeTime <= form.openTime ? (form.kind === 'closed_between' ? 'The "until" time must be after the "from" time.' : 'The closing time must be after the opening time.') : '';
   async function save(publish) {
     setBusy(true);
     try {
@@ -1747,14 +1887,19 @@ function ClosureEditor({ initial, today, onSaved, onCancel, setMessage }) {
         <label>From<input type="date" min={editing ? undefined : today} value={form.startDate} onChange={update('startDate')} /></label>
         <label>To (leave empty for one day)<input type="date" min={form.startDate || today} value={form.endDate} onChange={update('endDate')} /></label>
       </div>
-      <label className="check"><input type="checkbox" checked={form.fullDay} onChange={update('fullDay')} /> Closed the whole day</label>
-      {!form.fullDay && (
+      <fieldset className="day-picker">
+        <legend>What happens on these days?</legend>
+        <label className="check"><input type="radio" name="closure-kind" checked={form.kind === 'full_day'} onChange={() => setForm({ ...form, kind: 'full_day' })} /> Closed all day</label>
+        <label className="check"><input type="radio" name="closure-kind" checked={form.kind === 'closed_between'} onChange={() => setForm({ ...form, kind: 'closed_between', openTime: form.kind === 'closed_between' ? form.openTime : '14:00', closeTime: form.kind === 'closed_between' ? form.closeTime : '16:00' })} /> Unavailable for part of the day</label>
+        <label className="check"><input type="radio" name="closure-kind" checked={form.kind === 'open_only'} onChange={() => setForm({ ...form, kind: 'open_only', openTime: form.kind === 'open_only' ? form.openTime : '08:00', closeTime: form.kind === 'open_only' ? form.closeTime : '12:00' })} /> Open only part of the day</label>
+      </fieldset>
+      {form.kind !== 'full_day' && (
         <div className="form-row">
-          <label>Opens at<input type="time" value={form.openTime} onChange={update('openTime')} /></label>
-          <label>Closes at<input type="time" value={form.closeTime} onChange={update('closeTime')} /></label>
+          <label>{form.kind === 'closed_between' ? 'Unavailable from' : 'Opens at'}<input type="time" value={form.openTime} onChange={update('openTime')} /></label>
+          <label>{form.kind === 'closed_between' ? 'Until' : 'Closes at'}<input type="time" value={form.closeTime} onChange={update('closeTime')} /></label>
         </div>
       )}
-      <p className="muted small">{form.fullDay ? 'Full-day closures block Pickup Dates. Existing Pickup Dates are not moved; those requests are flagged in File Requests and the user is told to come on the next office day.' : 'Reduced hours are shown to users but do not block Pickup Dates.'}</p>
+      <p className="muted small">{form.kind === 'full_day' ? 'Full-day closures block Pickup Dates. Existing Pickup Dates are not moved; those requests are flagged in File Requests and the user is told to come on the next office day.' : 'Users see these hours on their calendar and pickup reminders. Pickup Dates on these days stay allowed, because the office is open for part of the day.'}</p>
       <label>Details (optional)<textarea value={form.details} maxLength={1000} onChange={update('details')} /></label>
       {problem && <p className="field-error small">{problem}</p>}
       <div className="button-row">
@@ -1808,7 +1953,7 @@ function ClosureDaysPanel({ currentUser, setMessage }) {
                 <span>
                   <strong>{closure.title}</strong>
                   <small>
-                    {closureDates(closure)} · {closure.fullDay ? 'Closed all day' : `Open ${formatClock(closure.openTime)} to ${formatClock(closure.closeTime)}`}
+                    {closureDates(closure)} · {closureTimeText(closure)}
                     {' · '}by {closure.author}{closure.editor && closure.editor !== closure.author ? `, edited by ${closure.editor}` : ''}
                     {closure.cancelReason ? ` · Cancelled: ${closure.cancelReason}` : ''}
                   </small>
@@ -2568,10 +2713,15 @@ function SystemSettingsPanel({ setMessage }) {
   useEffect(() => { load(); }, [load]);
   if (!form) return <section className="card"><p className="muted">Loading settings…</p></section>;
 
-  const toggleDay = (day) => {
-    const days = form.officeHours.days.includes(day) ? form.officeHours.days.filter((item) => item !== day) : [...form.officeHours.days, day].sort();
-    setForm({ ...form, officeHours: { ...form.officeHours, days } });
+  const schedule = form.officeHours.schedule || {};
+  const setDay = (day, sessions) => {
+    const next = { ...schedule };
+    if (sessions && sessions.length) next[day] = sessions; else delete next[day];
+    setForm({ ...form, officeHours: { ...form.officeHours, schedule: next } });
   };
+  const setTime = (day, index, part, value) => setDay(day, schedule[day].map((session, i) => (i === index ? (part === 0 ? [value, session[1]] : [session[0], value]) : session)));
+  const fees = form.fileRequestFees || {};
+  const setFee = (type, value) => setForm({ ...form, fileRequestFees: { ...fees, [type]: value === '' ? null : value } });
   const numberField = (key, rule, label, hint) => (
     <label>{label}<input type="number" min={rule?.min} max={rule?.max} value={form[key]} onChange={(e) => setForm({ ...form, [key]: e.target.value === '' ? '' : Number(e.target.value) })} /><small className="muted">{hint}</small></label>
   );
@@ -2591,14 +2741,45 @@ function SystemSettingsPanel({ setMessage }) {
       <h2>System settings</h2>
       <p className="muted">Changes apply immediately and are written to the audit log. Times are in {form.timeZone}.</p>
       <form className="form" onSubmit={save}>
-        <fieldset className="day-picker">
-          <legend>Office days</legend>
-          {WEEKDAY_SHORT.map((label, day) => <label key={day} className="check small"><input type="checkbox" checked={form.officeHours.days.includes(day)} onChange={() => toggleDay(day)} /> {label}</label>)}
+        <fieldset className="form-section">
+          <legend>Office hours</legend>
+          <p className="muted small">Users see these on the file request form. Pickup Dates can fall only on open days. Add a break to split a day into two sessions.</p>
+          <div className="hours-table">
+            {[1, 2, 3, 4, 5, 6, 0].map((day) => {
+              const sessions = schedule[day] || [];
+              return (
+                <div key={day} className="hours-row">
+                  <label className="check"><input type="checkbox" checked={sessions.length > 0} onChange={(e) => setDay(day, e.target.checked ? [['08:00', '12:00']] : null)} /> {WEEKDAY_NAMES[day]}</label>
+                  {sessions.length === 0 ? <span className="muted small">Closed</span> : (
+                    <div className="hours-sessions">
+                      {sessions.map((session, index) => (
+                        <span key={index} className="hours-session">
+                          <input type="time" aria-label={`${WEEKDAY_NAMES[day]} session ${index + 1} opens`} value={session[0]} onChange={(e) => setTime(day, index, 0, e.target.value)} />
+                          <span aria-hidden="true">to</span>
+                          <input type="time" aria-label={`${WEEKDAY_NAMES[day]} session ${index + 1} closes`} value={session[1]} onChange={(e) => setTime(day, index, 1, e.target.value)} />
+                        </span>
+                      ))}
+                      {sessions.length === 1
+                        ? <button type="button" className="link-button" onClick={() => setDay(day, [[sessions[0][0], '12:00'], ['13:30', sessions[0][1] > '13:30' ? sessions[0][1] : '17:00']])}>Add a break</button>
+                        : <button type="button" className="link-button" onClick={() => setDay(day, [[sessions[0][0], sessions[1][1]]])}>Remove the break</button>}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
         </fieldset>
-        <div className="form-row">
-          <label>Opens<input type="time" value={form.officeHours.open} onChange={(e) => setForm({ ...form, officeHours: { ...form.officeHours, open: e.target.value } })} /></label>
-          <label>Closes<input type="time" value={form.officeHours.close} onChange={(e) => setForm({ ...form, officeHours: { ...form.officeHours, close: e.target.value } })} /></label>
-        </div>
+        <fieldset className="form-section">
+          <legend>File request fees and payment</legend>
+          <p className="muted small">The site never takes payments. Requesters pay the University (cashier or its own payment portal), then enter their official receipt number, and Staff confirm it. Leave a fee empty to have Staff set the amount for each request. "Other" documents are always set by Staff.</p>
+          <div className="form-row">
+            <label>Transcript of Records, per copy (PHP)<input type="number" min={0} step="0.01" value={fees.transcript ?? ''} onChange={(e) => setFee('transcript', e.target.value)} placeholder="Staff set it" /></label>
+            <label>Certificate of Graduation, per copy (PHP)<input type="number" min={0} step="0.01" value={fees.certificate_of_graduation ?? ''} onChange={(e) => setFee('certificate_of_graduation', e.target.value)} placeholder="Staff set it" /></label>
+          </div>
+          <label>Payment instructions shown to requesters<textarea maxLength={1000} value={form.paymentInstructions} onChange={(e) => setForm({ ...form, paymentInstructions: e.target.value })} /></label>
+          <label>Payment page link (optional)<input type="url" value={form.paymentUrl} onChange={(e) => setForm({ ...form, paymentUrl: e.target.value })} placeholder="https://" /><small>For example, the University's online payment portal. Must start with https://.</small></label>
+          {numberField('processingDays', rules.processing_days, 'Regular processing time (working days)', 'Counted from payment confirmation, skipping closed days. Used for the estimated ready date.')}
+        </fieldset>
         <div className="form-row">
           {numberField('pickupWindowDays', rules.pickup_window_days, 'Pickup window (days)', 'After the Pickup Date, then Not Collected.')}
           {numberField('archiveAfterDays', rules.archive_after_days, 'Archive after (days)', 'In a final status.')}
@@ -2760,7 +2941,7 @@ const STAFF_PAGES = [
 const ADMIN_PAGES = [
   { key: 'admin/staff', label: 'Staff Accounts', subtitle: 'Decide who has Staff access and what each person can do.' },
   { key: 'admin/audit', label: 'Audit Log', subtitle: 'Every sensitive view, change and role action, oldest entries kept.' },
-  { key: 'admin/settings', label: 'System Settings', subtitle: 'Office hours, pickup window and retention periods.' }
+  { key: 'admin/settings', label: 'System Settings', subtitle: 'Office hours, file request fees and payment, pickup window and retention periods.' }
 ];
 const ACK_PAGE = { key: 'staff/access', label: 'Staff access', subtitle: 'Read and acknowledge this notice to open your Staff tools.' };
 

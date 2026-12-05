@@ -1291,7 +1291,12 @@ app.put('/api/staff/records/:userId', requireDb, requireAuth, requirePermission(
 /* ------------------------------------------------------------------ settings */
 
 const DEFAULT_SETTINGS = {
-  office_hours: { days: [1, 2, 3, 4, 5], open: '08:00', close: '17:00' },
+  // One or two sessions per weekday (0 = Sunday … 6 = Saturday); a gap between sessions is a break.
+  office_hours: { schedule: { 1: [['08:00', '12:00'], ['13:30', '17:00']], 2: [['08:00', '12:00'], ['13:30', '17:00']], 3: [['08:00', '12:00'], ['13:30', '17:00']], 4: [['08:00', '12:00'], ['13:30', '17:00']], 5: [['08:00', '12:00'], ['13:30', '17:00']], 6: [['08:00', '12:00']] } },
+  processing_days: 10,
+  file_request_fees: { transcript: null, certificate_of_graduation: null },
+  payment_instructions: '',
+  payment_url: '',
   pickup_window_days: 30,
   archive_after_days: 3,
   document_retention_days: 90,
@@ -1299,9 +1304,43 @@ const DEFAULT_SETTINGS = {
   time_zone: 'Asia/Manila'
 };
 
+const TIME_PATTERN = /^([01]\d|2[0-3]):[0-5]\d$/;
+
+/** Office hours as { schedule: { weekday: [[open, close], …] }, days: [office weekdays] }. Accepts the old { days, open, close } shape. */
+function normalizeHours(value) {
+  const schedule = {};
+  if (value && value.schedule) {
+    for (const [day, sessions] of Object.entries(value.schedule)) if (Array.isArray(sessions) && sessions.length) schedule[String(day)] = sessions;
+  } else {
+    for (const day of value?.days || [1, 2, 3, 4, 5]) schedule[String(day)] = [[value?.open || '08:00', value?.close || '17:00']];
+  }
+  return { schedule, days: Object.keys(schedule).map(Number).sort((a, b) => a - b) };
+}
+
 async function getSettings(client = pool) {
   const result = await client.query('select key, value from public.app_settings');
-  return { ...DEFAULT_SETTINGS, ...Object.fromEntries(result.rows.map((row) => [row.key, row.value])) };
+  const settings = { ...DEFAULT_SETTINGS, ...Object.fromEntries(result.rows.map((row) => [row.key, row.value])) };
+  settings.office_hours = normalizeHours(settings.office_hours);
+  settings.file_request_fees = { ...DEFAULT_SETTINGS.file_request_fees, ...(settings.file_request_fees || {}) };
+  return settings;
+}
+
+/** The date `count` office days after `from`, skipping non-office weekdays and published full-day closures. */
+function addOfficeDays(from, count, settings, closed) {
+  const closedSet = new Set(closed);
+  const date = new Date(`${from}T00:00:00Z`);
+  let added = 0;
+  for (let i = 0; i < 400 && added < count; i += 1) {
+    date.setUTCDate(date.getUTCDate() + 1);
+    if (settings.office_hours.days.includes(date.getUTCDay()) && !closedSet.has(date.toISOString().slice(0, 10))) added += 1;
+  }
+  return date.toISOString().slice(0, 10);
+}
+
+async function estimateReadyDate(client, settings) {
+  const today = officeToday(settings);
+  const days = Number(settings.processing_days) || 10;
+  return addOfficeDays(today, days, settings, await closedDates(client, today, days * 3 + 30));
 }
 
 /** Today's date (YYYY-MM-DD) in the office's time zone. */
@@ -1318,7 +1357,7 @@ function weekdayOf(dateString) {
 async function pickupDateError(client, dateString, settings) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(String(dateString || '')) || Number.isNaN(Date.parse(dateString))) return 'Choose a valid Pickup Date.';
   if (dateString < officeToday(settings)) return 'The Pickup Date cannot be in the past.';
-  if (!settings.office_hours.days.includes(weekdayOf(dateString))) return 'The office is closed that day. Choose a weekday.';
+  if (!settings.office_hours.days.includes(weekdayOf(dateString))) return 'The office is closed that day. Choose an office day.';
   const closure = await closureOn(client, dateString);
   if (closure) return `The office is closed that day (${closure.title}). Choose another day.`;
   return null;
@@ -1326,6 +1365,7 @@ async function pickupDateError(client, dateString, settings) {
 
 /* ------------------------------------------------------------------ file requests (Final Draft, Section 10) */
 
+const WEEKDAY_NAMES_SERVER = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 const FILE_REQUEST_TYPES = { transcript: 'Transcript of Records', certificate_of_graduation: 'Certificate of Graduation', other: 'Other' };
 const FILE_OPEN_STATUSES = ['pending', 'ongoing', 'ready_for_pickup'];
 const FILE_CLOSING_STATUSES = ['released', 'not_collected', 'discarded', 'cancelled'];
@@ -1349,16 +1389,49 @@ function userFileRequestView(row, events) {
     copies: row.copies, purpose: row.purpose, description: row.description, status: row.status, staffReason: row.staff_reason,
     pickupDate: isoDate(row.pickup_date), readyAt: row.ready_at, closedAt: row.closed_at, archived: Boolean(row.archived_at),
     pickupClosure: row.pickup_closure || null, nextOfficeDay: row.next_office_day || null,
+    ...paymentView(row),
     createdAt: row.created_at, updatedAt: row.updated_at,
     timeline: events.map((event) => ({ action: event.action, fromStatus: event.from_status, toStatus: event.to_status, pickupDate: isoDate(event.pickup_date), reason: event.reason, createdAt: event.created_at }))
   };
+}
+
+const PAYMENT_OK = ['not_required', 'confirmed', 'waived'];
+const PAYMENT_STATUS_LABELS = {
+  not_required: 'No fee', awaiting_assessment: 'Waiting for the fee', awaiting_payment: 'Waiting for payment',
+  proof_submitted: 'Payment to confirm', confirmed: 'Payment confirmed', waived: 'No fee'
+};
+
+function paymentView(row) {
+  return {
+    feeAmount: row.fee_amount === null || row.fee_amount === undefined ? null : Number(row.fee_amount),
+    paymentStatus: row.payment_status || 'not_required', paymentReference: row.payment_reference || null,
+    paymentPaidOn: isoDate(row.payment_paid_on), paymentSubmittedAt: row.payment_submitted_at || null,
+    paymentConfirmedAt: row.payment_confirmed_at || null, paymentNote: row.payment_note || null,
+    estimatedReadyDate: isoDate(row.estimated_ready_date)
+  };
+}
+
+/** Fee per copy for a request type from settings, or null when Staff must assess it ("Other", or no amount set). */
+function feePerCopy(settings, requestType) {
+  if (requestType === 'other') return null;
+  const value = settings.file_request_fees?.[requestType];
+  return value === null || value === undefined || value === '' ? null : Number(value);
+}
+
+function peso(amount) {
+  return `PHP ${Number(amount).toFixed(2)}`;
 }
 
 app.get('/api/file-requests/meta', requireDb, requireAuth, async (_req, res, next) => {
   try {
     const settings = await getSettings();
     const today = officeToday(settings);
-    res.json({ types: FILE_REQUEST_TYPES, maxCopies: FILE_MAX_COPIES, officeHours: settings.office_hours, pickupWindowDays: settings.pickup_window_days, today, timeZone: settings.time_zone, closedDates: await closedDates(pool, today, 120) });
+    res.json({
+      types: FILE_REQUEST_TYPES, maxCopies: FILE_MAX_COPIES, officeHours: settings.office_hours, pickupWindowDays: settings.pickup_window_days, today, timeZone: settings.time_zone, closedDates: await closedDates(pool, today, 120),
+      fees: { transcript: feePerCopy(settings, 'transcript'), certificate_of_graduation: feePerCopy(settings, 'certificate_of_graduation'), other: null },
+      processingDays: Number(settings.processing_days) || 10, paymentInstructions: settings.payment_instructions || '', paymentUrl: settings.payment_url || '',
+      estimatedReadyIfToday: await estimateReadyDate(pool, settings)
+    });
   } catch (error) { next(error); }
 });
 
@@ -1378,12 +1451,19 @@ app.post('/api/file-requests', requireDb, requireAuth, async (req, res, next) =>
       if (open.rowCount) throw new HttpError(409, `You already have an open ${FILE_REQUEST_TYPES[requestType]} request (${open.rows[0].reference_number}).`);
       const sequence = (await client.query("select nextval('public.file_request_reference_seq') as value")).rows[0].value;
       const reference = `FR-${new Date().getUTCFullYear()}-${String(sequence).padStart(6, '0')}`;
-      const row = (await client.query('insert into public.file_requests (reference_number, user_id, request_type, copies, purpose, description) values ($1,$2,$3,$4,$5,$6) returning *', [reference, req.user.id, requestType, copies, purpose, requestType === 'other' ? description : null])).rows[0];
+      // The fee comes from the Super Admin's fee schedule; "Other", or a type with no amount set, waits for Staff to assess it.
+      const settings = await getSettings(client);
+      const perCopy = feePerCopy(settings, requestType);
+      const feeAmount = perCopy === null ? null : perCopy * copies;
+      const paymentStatus = perCopy === null ? 'awaiting_assessment' : feeAmount > 0 ? 'awaiting_payment' : 'not_required';
+      const estimated = paymentStatus === 'not_required' ? await estimateReadyDate(client, settings) : null;
+      const row = (await client.query('insert into public.file_requests (reference_number, user_id, request_type, copies, purpose, description, fee_amount, payment_status, estimated_ready_date) values ($1,$2,$3,$4,$5,$6,$7,$8,$9) returning *', [reference, req.user.id, requestType, copies, purpose, requestType === 'other' ? description : null, feeAmount, paymentStatus, estimated])).rows[0];
       await fileEvent(client, row.id, req.user.id, 'created', { to: 'pending' });
-      await audit(client, { actorUserId: req.user.id, action: 'file_request_created', targetType: 'file_request', targetId: row.id, metadata: { reference, requestType, copies } });
+      await audit(client, { actorUserId: req.user.id, action: 'file_request_created', targetType: 'file_request', targetId: row.id, metadata: { reference, requestType, copies, feeAmount, paymentStatus } });
       return row;
     });
-    res.status(201).json({ message: `Request ${created.reference_number} submitted.`, request: userFileRequestView(created, []) });
+    const next = { awaiting_payment: ` Pay ${peso(created.fee_amount)}, then enter your official receipt number in My requests.`, awaiting_assessment: ' The office will tell you the fee here.', not_required: '' }[created.payment_status] || '';
+    res.status(201).json({ message: `Request ${created.reference_number} submitted.${next}`, request: userFileRequestView(created, []) });
   } catch (error) {
     // The unique index is the final guard against two requests submitted at the same moment.
     if (error.code === '23505' && error.constraint === 'file_requests_one_open_per_type') return res.status(409).json({ error: `You already have an open ${FILE_REQUEST_TYPES[requestType]} request.` });
@@ -1424,6 +1504,28 @@ app.post('/api/file-requests/:id/cancel', requireDb, requireAuth, async (req, re
   } catch (error) { next(error); }
 });
 
+app.post('/api/file-requests/:id/payment', requireDb, requireAuth, async (req, res, next) => {
+  const reference = cleanText(req.body?.reference, 60);
+  const paidOn = String(req.body?.paidOn || '');
+  if (!reference) return res.status(400).json({ error: 'Enter the official receipt (OR) number.' });
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(paidOn) || Number.isNaN(Date.parse(paidOn))) return res.status(400).json({ error: 'Enter the date you paid.' });
+  try {
+    await withTransaction(async (client) => {
+      const settings = await getSettings(client);
+      if (paidOn > officeToday(settings)) throw new HttpError(400, 'The payment date cannot be in the future.');
+      const found = await client.query('select * from public.file_requests where id = $1 and user_id = $2 for update', [req.params.id, req.user.id]);
+      if (!found.rowCount) throw new HttpError(404, 'Request not found.');
+      const row = found.rows[0];
+      if (!FILE_OPEN_STATUSES.includes(row.status) || row.status === 'ready_for_pickup') throw new HttpError(409, 'This request no longer needs a payment.');
+      if (row.payment_status !== 'awaiting_payment') throw new HttpError(409, row.payment_status === 'proof_submitted' ? 'You already sent your receipt. The office is checking it.' : 'This request is not waiting for a payment.');
+      await client.query("update public.file_requests set payment_status = 'proof_submitted', payment_reference = $2, payment_paid_on = $3, payment_submitted_at = now(), payment_note = null, updated_at = now() where id = $1", [row.id, reference, paidOn]);
+      await fileEvent(client, row.id, req.user.id, 'payment_submitted');
+      await audit(client, { actorUserId: req.user.id, action: 'file_payment_submitted', targetType: 'file_request', targetId: row.id });
+    });
+    res.json({ message: 'Receipt sent. The office will confirm your payment.' });
+  } catch (error) { next(error); }
+});
+
 /* ---- staff side */
 
 const STAFF_FILE_VIEWS = {
@@ -1433,7 +1535,9 @@ const STAFF_FILE_VIEWS = {
   not_collected: { where: "fr.status = 'not_collected'" },
   mine: { where: "fr.status = 'ongoing' and fr.claimed_by = $1" },
   handled: { where: 'fr.handled_by = $1' },
-  closed: { where: "fr.status in ('released', 'discarded', 'cancelled')" }
+  closed: { where: "fr.status in ('released', 'discarded', 'cancelled')" },
+  payment: { where: "fr.payment_status = 'proof_submitted' and fr.status in ('pending', 'ongoing')" },
+  fee: { where: "fr.payment_status = 'awaiting_assessment' and fr.status in ('pending', 'ongoing')" }
 };
 
 const STAFF_NAME_SQL = (alias) => `coalesce(nullif(trim(coalesce(${alias}p.first_name,'') || ' ' || coalesce(${alias}p.last_name,'')), ''), ${alias}u.email)`;
@@ -1459,7 +1563,7 @@ app.get('/api/staff/file-requests', requireDb, requireAuth, requirePermission('f
   try {
     // Summary only: reference, type, date, status, and who claimed it (Final Draft, Section 10.5).
     const result = await pool.query(`
-      select fr.id, fr.reference_number, fr.request_type, fr.copies, fr.status, fr.created_at, fr.updated_at, fr.pickup_date, fr.claimed_by, fr.archived_at,
+      select fr.id, fr.reference_number, fr.request_type, fr.copies, fr.status, fr.created_at, fr.updated_at, fr.pickup_date, fr.claimed_by, fr.archived_at, fr.payment_status, fr.fee_amount,
              case when fr.claimed_by is null then null else ${STAFF_NAME_SQL('c')} end as claimed_by_name,
              (select oc.title from public.office_closure_days oc where oc.status = 'published' and oc.full_day and fr.status = 'ready_for_pickup' and fr.pickup_date between oc.start_date and oc.end_date limit 1) as pickup_closure
       from public.file_requests fr
@@ -1475,7 +1579,8 @@ app.get('/api/staff/file-requests', requireDb, requireAuth, requirePermission('f
       view,
       flagged,
       counts: Object.fromEntries(counts.rows.map((row) => [row.status, row.n])),
-      requests: result.rows.map((row) => ({ id: row.id, referenceNumber: row.reference_number, requestType: row.request_type, requestTypeLabel: FILE_REQUEST_TYPES[row.request_type], copies: row.copies, status: row.status, createdAt: row.created_at, updatedAt: row.updated_at, pickupDate: isoDate(row.pickup_date), claimedByName: row.claimed_by_name, claimedByMe: row.claimed_by === req.user.id, archived: Boolean(row.archived_at), pickupClosure: row.pickup_closure || null }))
+      requests: result.rows.map((row) => ({ id: row.id, referenceNumber: row.reference_number, requestType: row.request_type, requestTypeLabel: FILE_REQUEST_TYPES[row.request_type], copies: row.copies, status: row.status, createdAt: row.created_at, updatedAt: row.updated_at, pickupDate: isoDate(row.pickup_date), claimedByName: row.claimed_by_name, claimedByMe: row.claimed_by === req.user.id, archived: Boolean(row.archived_at), pickupClosure: row.pickup_closure || null, paymentStatus: row.payment_status, feeAmount: row.fee_amount === null ? null : Number(row.fee_amount) })),
+      paymentCounts: Object.fromEntries((await pool.query("select payment_status, count(*)::int as n from public.file_requests where user_id <> $1 and status in ('pending','ongoing') and payment_status in ('proof_submitted','awaiting_assessment') group by payment_status", [req.user.id])).rows.map((row) => [row.payment_status, row.n]))
     });
   } catch (error) { next(error); }
 });
@@ -1486,7 +1591,7 @@ app.get('/api/staff/file-requests/:id', requireDb, requireAuth, requirePermissio
       const row = await loadFileRequestForStaff(client, req.params.id, req.user.id);
       const claimer = row.claimed_by ? (await client.query(`select ${STAFF_NAME_SQL('c')} as name from public.users cu left join public.user_profiles cp on cp.user_id = cu.id where cu.id = $1`, [row.claimed_by])).rows[0]?.name : null;
       const closure = row.status === 'ready_for_pickup' ? await closureOn(client, isoDate(row.pickup_date)) : null;
-      const summary = { pickupClosure: closure?.title || null, id: row.id, referenceNumber: row.reference_number, requestType: row.request_type, requestTypeLabel: FILE_REQUEST_TYPES[row.request_type], status: row.status, createdAt: row.created_at, claimedByName: claimer, claimedByMe: row.claimed_by === req.user.id, pickupDate: isoDate(row.pickup_date), archived: Boolean(row.archived_at) };
+      const summary = { pickupClosure: closure?.title || null, id: row.id, referenceNumber: row.reference_number, requestType: row.request_type, requestTypeLabel: FILE_REQUEST_TYPES[row.request_type], status: row.status, createdAt: row.created_at, claimedByName: claimer, claimedByMe: row.claimed_by === req.user.id, pickupDate: isoDate(row.pickup_date), archived: Boolean(row.archived_at), copies: row.copies, ...paymentView(row) };
       if (!canSeeFileDetails(row, req.user)) return { summary, details: null };
       const requester = (await client.query('select u.email, r.first_name, r.middle_name, r.last_name, r.name_suffix, r.student_alumni_id, r.college_department_program, r.graduation_year, r.academic_status from public.users u left join public.user_records r on r.user_id = u.id where u.id = $1', [row.user_id])).rows[0];
       const events = await client.query(`select e.action, e.from_status, e.to_status, e.pickup_date, e.reason, e.created_at, case when e.actor_user_id is null then 'System' else ${STAFF_NAME_SQL('c')} end as actor
@@ -1568,6 +1673,7 @@ app.post('/api/staff/file-requests/:id/reassign', requireDb, requireAuth, requir
 
 app.post('/api/staff/file-requests/:id/ready', ...staffFile, fileAction(async (client, row, req) => {
   requireClaimer(row, req.user);
+  if (!PAYMENT_OK.includes(row.payment_status)) throw new HttpError(409, `Confirm the payment first (${PAYMENT_STATUS_LABELS[row.payment_status] || row.payment_status}).`);
   const pickupDate = String(req.body?.pickupDate || '');
   const dateError = await pickupDateError(client, pickupDate, await getSettings(client));
   if (dateError) throw new HttpError(400, dateError);
@@ -1613,6 +1719,47 @@ app.post('/api/staff/file-requests/:id/discard', ...staffFile, fileAction(async 
   await fileEvent(client, row.id, req.user.id, 'discarded', { from: row.status, to: 'discarded', reason });
   await audit(client, { actorUserId: req.user.id, action: 'file_request_discarded', targetType: 'file_request', targetId: row.id, metadata: { from: row.status, reason } });
   return 'Request discarded. The user can see your reason.';
+}));
+
+function requireOpenForPayment(row) {
+  if (!['pending', 'ongoing'].includes(row.status)) throw new HttpError(409, 'Payments can only be handled while the request is Pending or Ongoing.');
+}
+
+app.post('/api/staff/file-requests/:id/fee', ...staffFile, fileAction(async (client, row, req) => {
+  requireOpenForPayment(row);
+  if (!['awaiting_assessment', 'awaiting_payment'].includes(row.payment_status)) throw new HttpError(409, row.payment_status === 'proof_submitted' ? 'The requester already sent a receipt. Confirm or reject it first.' : 'The fee can no longer be changed.');
+  const amount = Number(req.body?.amount);
+  if (req.body?.amount === '' || req.body?.amount === null || !Number.isFinite(amount) || amount < 0 || amount > 100000 || Math.round(amount * 100) !== amount * 100) throw new HttpError(400, 'Enter the fee in pesos, for example 150 or 150.50. Enter 0 if there is no fee.');
+  const reason = cleanText(req.body?.reason, 300);
+  if (row.payment_status === 'awaiting_payment' && !reason) throw new HttpError(400, 'Give a reason for changing the fee. The requester will see it.');
+  const settings = await getSettings(client);
+  const status = amount > 0 ? 'awaiting_payment' : 'waived';
+  const estimated = status === 'waived' ? await estimateReadyDate(client, settings) : null;
+  await client.query('update public.file_requests set fee_amount = $2, payment_status = $3, payment_note = $4, estimated_ready_date = coalesce($5, estimated_ready_date), updated_at = now() where id = $1', [row.id, amount, status, reason, estimated]);
+  await fileEvent(client, row.id, req.user.id, 'fee_set', { reason: `${peso(amount)}${reason ? ` · ${reason}` : ''}` });
+  await audit(client, { actorUserId: req.user.id, action: 'file_fee_set', targetType: 'file_request', targetId: row.id, metadata: { from: row.fee_amount === null ? null : Number(row.fee_amount), to: amount, reason } });
+  return status === 'waived' ? 'No fee for this request. It can be processed now.' : `Fee set to ${peso(amount)}. The requester can now pay.`;
+}));
+
+app.post('/api/staff/file-requests/:id/payment/confirm', ...staffFile, fileAction(async (client, row, req) => {
+  requireOpenForPayment(row);
+  if (row.payment_status !== 'proof_submitted') throw new HttpError(409, 'There is no receipt to confirm.');
+  const estimated = await estimateReadyDate(client, await getSettings(client));
+  await client.query("update public.file_requests set payment_status = 'confirmed', payment_confirmed_at = now(), payment_confirmed_by = $2, payment_note = null, estimated_ready_date = $3, updated_at = now() where id = $1", [row.id, req.user.id, estimated]);
+  await fileEvent(client, row.id, req.user.id, 'payment_confirmed');
+  await audit(client, { actorUserId: req.user.id, action: 'file_payment_confirmed', targetType: 'file_request', targetId: row.id, metadata: { amount: Number(row.fee_amount) } });
+  return `Payment confirmed. Estimated ready by ${estimated}.`;
+}));
+
+app.post('/api/staff/file-requests/:id/payment/reject', ...staffFile, fileAction(async (client, row, req) => {
+  requireOpenForPayment(row);
+  if (row.payment_status !== 'proof_submitted') throw new HttpError(409, 'There is no receipt to reject.');
+  const reason = cleanText(req.body?.reason, 500);
+  if (!reason) throw new HttpError(400, 'Say why the receipt could not be confirmed. The requester will see it.');
+  await client.query("update public.file_requests set payment_status = 'awaiting_payment', payment_note = $2, updated_at = now() where id = $1", [row.id, reason]);
+  await fileEvent(client, row.id, req.user.id, 'payment_rejected', { reason });
+  await audit(client, { actorUserId: req.user.id, action: 'file_payment_rejected', targetType: 'file_request', targetId: row.id, metadata: { reason } });
+  return 'Receipt returned to the requester with your reason.';
 }));
 
 /** Returns a Staff member's Ongoing requests to Pending (role removed, or File Requests permission taken away). */
@@ -1791,7 +1938,8 @@ app.post('/api/staff/announcements/:id/:action', ...staffAnnouncements, async (r
 function closureView(row, { forStaff = false } = {}) {
   const view = {
     id: row.id, title: row.title, details: row.details, startDate: isoDate(row.start_date), endDate: isoDate(row.end_date),
-    fullDay: row.full_day, openTime: row.open_time ? String(row.open_time).slice(0, 5) : null, closeTime: row.close_time ? String(row.close_time).slice(0, 5) : null
+    fullDay: row.full_day, kind: row.kind || (row.full_day ? 'full_day' : 'open_only'),
+    openTime: row.open_time ? String(row.open_time).slice(0, 5) : null, closeTime: row.close_time ? String(row.close_time).slice(0, 5) : null
   };
   if (!forStaff) return view;
   return { ...view, status: row.status, cancelReason: row.cancel_reason, publishedAt: row.published_at, cancelledAt: row.cancelled_at, updatedAt: row.updated_at, author: row.author_name || 'Former staff', editor: row.editor_name || null, affectedPickups: row.affected_pickups ?? null };
@@ -1862,7 +2010,9 @@ function closureInput(body = {}, settings) {
   const details = cleanText(body.details, 1000);
   const startDate = String(body.startDate || '');
   const endDate = String(body.endDate || body.startDate || '');
-  const fullDay = body.fullDay !== false;
+  // kind: full_day (closed), open_only (open only between the times), closed_between (unavailable between the times).
+  const kind = ['full_day', 'open_only', 'closed_between'].includes(body.kind) ? body.kind : body.fullDay === false ? 'open_only' : 'full_day';
+  const fullDay = kind === 'full_day';
   const openTime = fullDay ? null : String(body.openTime || '');
   const closeTime = fullDay ? null : String(body.closeTime || '');
   const isDate = (value) => /^\d{4}-\d{2}-\d{2}$/.test(value) && !Number.isNaN(Date.parse(value));
@@ -1872,10 +2022,10 @@ function closureInput(body = {}, settings) {
   if (Date.parse(endDate) - Date.parse(startDate) > 60 * 24 * 60 * 60 * 1000) throw new HttpError(400, 'A closure can cover at most 60 days. Split longer periods.');
   if (!fullDay) {
     const isTime = (value) => /^([01]\d|2[0-3]):[0-5]\d$/.test(value);
-    if (!isTime(openTime) || !isTime(closeTime)) throw new HttpError(400, 'Enter the opening and closing times, or mark it as a full-day closure.');
-    if (closeTime <= openTime) throw new HttpError(400, 'The closing time must be after the opening time.');
+    if (!isTime(openTime) || !isTime(closeTime)) throw new HttpError(400, kind === 'closed_between' ? 'Enter when the office is unavailable, from and until.' : 'Enter the opening and closing times, or mark it as a full-day closure.');
+    if (closeTime <= openTime) throw new HttpError(400, kind === 'closed_between' ? 'The "until" time must be after the "from" time.' : 'The closing time must be after the opening time.');
   }
-  return { title, details, startDate, endDate, fullDay, openTime, closeTime, today: officeToday(settings) };
+  return { title, details, startDate, endDate, kind, fullDay, openTime, closeTime, today: officeToday(settings) };
 }
 
 async function auditClosure(client, actorUserId, action, row, extra = {}) {
@@ -1892,8 +2042,8 @@ app.post('/api/staff/closure-days', ...staffClosures, async (req, res, next) => 
     if (input.endDate < input.today) throw new HttpError(400, 'A new closure cannot be entirely in the past.');
     const publish = req.body?.publish === true;
     const { row, affected } = await withTransaction(async (client) => {
-      const created = (await client.query(`insert into public.office_closure_days (title, details, start_date, end_date, full_day, open_time, close_time, status, created_by, updated_by, published_at)
-        values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$9,$10) returning *`, [input.title, input.details, input.startDate, input.endDate, input.fullDay, input.openTime, input.closeTime, publish ? 'published' : 'draft', req.user.id, publish ? new Date() : null])).rows[0];
+      const created = (await client.query(`insert into public.office_closure_days (title, details, start_date, end_date, full_day, open_time, close_time, status, created_by, updated_by, published_at, kind)
+        values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$9,$10,$11) returning *`, [input.title, input.details, input.startDate, input.endDate, input.fullDay, input.openTime, input.closeTime, publish ? 'published' : 'draft', req.user.id, publish ? new Date() : null, input.kind])).rows[0];
       return { row: created, affected: await auditClosure(client, req.user.id, publish ? 'closure_day_published' : 'closure_day_drafted', created) };
     });
     res.status(201).json({ message: closureMessage(publish ? 'Closure published.' : 'Draft saved.', affected), closure: closureView(row, { forStaff: true }), affectedPickups: affected });
@@ -1921,8 +2071,8 @@ app.put('/api/staff/closure-days/:id', ...staffClosures, async (req, res, next) 
     const { affected } = await withTransaction(async (client) => {
       const row = await loadEditableClosure(client, req.params.id, req.user, settings);
       if (input.endDate < input.today && req.user.role !== 'super_admin') throw new HttpError(400, 'A closure cannot be moved entirely into the past.');
-      const updated = (await client.query(`update public.office_closure_days set title=$2, details=$3, start_date=$4, end_date=$5, full_day=$6, open_time=$7, close_time=$8, updated_by=$9, updated_at=now() where id=$1 returning *`,
-        [row.id, input.title, input.details, input.startDate, input.endDate, input.fullDay, input.openTime, input.closeTime, req.user.id])).rows[0];
+      const updated = (await client.query(`update public.office_closure_days set title=$2, details=$3, start_date=$4, end_date=$5, full_day=$6, open_time=$7, close_time=$8, updated_by=$9, kind=$10, updated_at=now() where id=$1 returning *`,
+        [row.id, input.title, input.details, input.startDate, input.endDate, input.fullDay, input.openTime, input.closeTime, req.user.id, input.kind])).rows[0];
       return { affected: await auditClosure(client, req.user.id, 'closure_day_edited', updated, { previous: { startDate: isoDate(row.start_date), endDate: isoDate(row.end_date), fullDay: row.full_day } }) };
     });
     res.json({ message: closureMessage('Closure saved.', affected), affectedPickups: affected });
@@ -2265,7 +2415,7 @@ async function anonymizeUser(client, userId, { keepRequestId, actorUserId }) {
     await client.query("update public.account_requests set status = 'cancelled', staff_reason = 'Account deleted', decided_at = now(), updated_at = now() where id = $1", [row.id]);
     await requestEvent(client, row.id, actorUserId, row.status, 'cancelled', 'Account deleted');
   }
-  await client.query("update public.file_requests set purpose = null, description = case when description is null then null else '[deleted]' end, updated_at = now() where user_id = $1", [userId]);
+  await client.query("update public.file_requests set purpose = null, description = case when description is null then null else '[deleted]' end, payment_reference = case when payment_reference is null then null else '[deleted]' end, updated_at = now() where user_id = $1", [userId]);
   await client.query('delete from public.data_exports where user_id = $1', [userId]);
   await client.query('delete from public.auth_sessions where user_id = $1', [userId]);
   await client.query('delete from public.email_action_tokens where user_id = $1', [userId]);
@@ -2398,11 +2548,16 @@ const SETTING_RULES = {
   pickup_window_days: { label: 'Pickup window', min: 1, max: 365 },
   archive_after_days: { label: 'Archive after', min: 0, max: 90 },
   document_retention_days: { label: 'Document retention', min: 1, max: 3650 },
-  data_copy_days: { label: 'Data copy availability', min: 1, max: 90 }
+  data_copy_days: { label: 'Data copy availability', min: 1, max: 90 },
+  processing_days: { label: 'Processing time', min: 1, max: 60 }
 };
 
 function settingsView(settings) {
-  return { officeHours: settings.office_hours, pickupWindowDays: Number(settings.pickup_window_days), archiveAfterDays: Number(settings.archive_after_days), documentRetentionDays: Number(settings.document_retention_days), dataCopyDays: Number(settings.data_copy_days), timeZone: settings.time_zone };
+  return {
+    officeHours: settings.office_hours, pickupWindowDays: Number(settings.pickup_window_days), archiveAfterDays: Number(settings.archive_after_days), documentRetentionDays: Number(settings.document_retention_days), dataCopyDays: Number(settings.data_copy_days), timeZone: settings.time_zone,
+    processingDays: Number(settings.processing_days), fileRequestFees: { transcript: feePerCopy(settings, 'transcript'), certificate_of_graduation: feePerCopy(settings, 'certificate_of_graduation') },
+    paymentInstructions: settings.payment_instructions || '', paymentUrl: settings.payment_url || ''
+  };
 }
 
 app.get('/api/admin/settings', requireDb, requireAuth, requireRole('super_admin'), async (_req, res, next) => {
@@ -2412,7 +2567,7 @@ app.get('/api/admin/settings', requireDb, requireAuth, requireRole('super_admin'
 app.put('/api/admin/settings', requireDb, requireAuth, requireRole('super_admin'), async (req, res, next) => {
   const body = req.body || {};
   const proposed = {};
-  const keyFor = { pickupWindowDays: 'pickup_window_days', archiveAfterDays: 'archive_after_days', documentRetentionDays: 'document_retention_days', dataCopyDays: 'data_copy_days' };
+  const keyFor = { pickupWindowDays: 'pickup_window_days', archiveAfterDays: 'archive_after_days', documentRetentionDays: 'document_retention_days', dataCopyDays: 'data_copy_days', processingDays: 'processing_days' };
   for (const [field, key] of Object.entries(keyFor)) {
     if (body[field] === undefined) continue;
     const value = Number(body[field]);
@@ -2421,17 +2576,46 @@ app.put('/api/admin/settings', requireDb, requireAuth, requireRole('super_admin'
     proposed[key] = value;
   }
   if (body.officeHours !== undefined) {
-    const { days, open, close } = body.officeHours || {};
-    const time = /^([01]\d|2[0-3]):[0-5]\d$/;
-    if (!Array.isArray(days) || !days.length || days.some((day) => !Number.isInteger(day) || day < 0 || day > 6) || new Set(days).size !== days.length) return res.status(400).json({ error: 'Choose at least one office day.' });
-    if (!time.test(String(open)) || !time.test(String(close)) || close <= open) return res.status(400).json({ error: 'Office hours must close after they open.' });
-    proposed.office_hours = { days: [...days].sort(), open, close };
+    const input = body.officeHours?.schedule;
+    if (!input || typeof input !== 'object') return res.status(400).json({ error: 'Set the office hours for each day.' });
+    const schedule = {};
+    for (const [day, sessions] of Object.entries(input)) {
+      if (!/^[0-6]$/.test(day)) return res.status(400).json({ error: 'Unknown weekday in office hours.' });
+      if (!Array.isArray(sessions) || !sessions.length) continue;
+      if (sessions.length > 2) return res.status(400).json({ error: 'Each day can have at most two sessions (one break).' });
+      for (const [index, session] of sessions.entries()) {
+        const [open, close] = Array.isArray(session) ? session : [];
+        if (!TIME_PATTERN.test(String(open)) || !TIME_PATTERN.test(String(close)) || close <= open) return res.status(400).json({ error: `Office hours on ${WEEKDAY_NAMES_SERVER[day]} must close after they open.` });
+        if (index === 1 && open <= sessions[0][1]) return res.status(400).json({ error: `On ${WEEKDAY_NAMES_SERVER[day]}, the second session must start after the first one ends.` });
+      }
+      schedule[day] = sessions.map(([open, close]) => [open, close]);
+    }
+    if (!Object.keys(schedule).length) return res.status(400).json({ error: 'Choose at least one office day.' });
+    proposed.office_hours = { schedule };
+  }
+  if (body.fileRequestFees !== undefined) {
+    const fees = {};
+    for (const type of ['transcript', 'certificate_of_graduation']) {
+      const raw = body.fileRequestFees?.[type];
+      if (raw === null || raw === undefined || raw === '') { fees[type] = null; continue; }
+      const value = Number(raw);
+      if (!Number.isFinite(value) || value < 0 || value > 100000 || Math.round(value * 100) !== value * 100) return res.status(400).json({ error: `The ${FILE_REQUEST_TYPES[type]} fee must be an amount in pesos, or left empty for Staff to assess.` });
+      fees[type] = value;
+    }
+    proposed.file_request_fees = fees;
+  }
+  if (body.paymentInstructions !== undefined) proposed.payment_instructions = cleanText(body.paymentInstructions, 1000) || '';
+  if (body.paymentUrl !== undefined) {
+    const url = String(body.paymentUrl || '').trim();
+    if (url && !/^https:\/\/[^\s]+$/i.test(url)) return res.status(400).json({ error: 'The payment link must start with https://.' });
+    proposed.payment_url = url;
   }
   if (!Object.keys(proposed).length) return res.status(400).json({ error: 'Nothing to change.' });
   try {
     const result = await withTransaction(async (client) => {
       await confirmOwnPassword(client, req.user.id, body.currentPassword);
       const current = await getSettings(client);
+      current.office_hours = { schedule: current.office_hours.schedule };
       const changes = {};
       for (const [key, value] of Object.entries(proposed)) {
         if (JSON.stringify(current[key]) === JSON.stringify(value)) continue;

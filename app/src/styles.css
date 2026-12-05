@@ -363,3 +363,23 @@ fieldset.form-section legend { padding: 0; margin-bottom: 4px; font-family: var(
   .list-row { flex-wrap: wrap; }
   .wizard-steps li { flex-basis: calc(50% - 3px); }
 }
+
+/* ---- Office hours editor, fees and payment ---- */
+.hours-table { display: grid; gap: 0; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); }
+.hours-row { display: grid; grid-template-columns: 160px minmax(0, 1fr); align-items: center; gap: 12px; padding: 8px 14px; border-bottom: 1px solid var(--border); }
+.hours-row:last-child { border-bottom: 0; }
+.hours-sessions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; }
+.hours-session { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); }
+.hours-session input { width: 132px; }
+.office-info { margin: 0 0 4px; padding: 12px 16px; border-radius: var(--radius); background: var(--surface-2); }
+.office-info > div { padding: 6px 0; }
+.office-info dd { max-width: 70%; }
+.fee-preview { padding: 12px 16px; border: 1px solid #E7C9CD; border-left: 4px solid var(--maroon-700); border-radius: var(--radius); background: var(--maroon-50); }
+.fee-preview p { margin: 0 0 4px; }
+.payment-box { margin: 0 0 10px; padding: 12px 16px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface-2); }
+.payment-box p:last-child { margin-bottom: 0; }
+.payment-awaiting_payment { background: var(--maroon-50); border-color: #E7C9CD; border-left: 4px solid var(--maroon-700); }
+.payment-amount { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
+.payment-amount strong { font-family: var(--font-heading); font-size: 24px; color: var(--maroon-800); }
+.external-link { display: inline-flex; align-items: center; min-height: var(--tap); font-weight: 700; }
+@media (max-width: 760px) { .hours-row { grid-template-columns: minmax(0, 1fr); } .office-info dd { max-width: 60%; } }
