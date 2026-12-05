@@ -10,3 +10,6 @@ Phases.md
 # Always ignore these
 .env
 node_modules/
+
+# Raw photos for the redesign (processed copies go in app/public)
+/photos/

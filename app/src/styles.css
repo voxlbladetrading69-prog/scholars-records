@@ -8,12 +8,15 @@
   --maroon-100: #F3E3E5;
   --maroon-50:  #FAF1F2;
   --gold-500:   #C9A227;   /* decorative only */
+  --gold-300:   #E6CC7A;   /* decorative only */
+  --gold-100:   #F8EFD3;
   --gold-700:   #8A6116;   /* gold-toned text, 5.3:1 on white */
 
-  --bg:        #FAF8F5;
+  --bg:        #FBF8F4;
   --surface:   #FFFFFF;
-  --surface-2: #F4F0EA;
-  --border:    #E6DED3;
+  --surface-2: #F5F0E9;
+  --surface-glass: rgba(255, 255, 255, .74);
+  --border:    #ECE4DA;
   --border-strong: #CBBFB0;
 
   --text:   #2B1B1B;       /* 15:1 on --bg */
@@ -26,13 +29,16 @@
   --info-bg: #E8EEF5; --info-fg: #24456B;
   --neutral-bg: #EFEAE3; --neutral-fg: #4F403C;
 
-  --font-heading: 'EB Garamond', Georgia, 'Times New Roman', serif;
-  --font-body: 'Source Sans 3', 'Segoe UI', system-ui, sans-serif;
+  --font-heading: 'Fraunces', Georgia, 'Times New Roman', serif;
+  --font-body: 'Plus Jakarta Sans', 'Segoe UI', system-ui, sans-serif;
 
-  --radius-sm: 6px;
-  --radius: 10px;
-  --radius-lg: 14px;
-  --shadow: 0 1px 2px rgba(43, 27, 27, .06), 0 4px 14px rgba(43, 27, 27, .04);
+  --radius-sm: 8px;
+  --radius: 12px;
+  --radius-lg: 18px;
+  --radius-xl: 28px;
+  --shadow: 0 1px 2px rgba(43, 27, 27, .05), 0 6px 18px rgba(43, 27, 27, .05);
+  --shadow-lg: 0 2px 6px rgba(43, 27, 27, .05), 0 24px 48px -12px rgba(78, 19, 27, .18);
+  --ease-out: cubic-bezier(.22, 1, .36, 1);
   --focus: 0 0 0 3px var(--surface), 0 0 0 5px var(--maroon-700);
   --tap: 44px;
 

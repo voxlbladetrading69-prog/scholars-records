@@ -186,6 +186,19 @@ Asked by the user after comparing the site with the CIT-U Registrar's Office pag
 - **Live setup still needed:** the Super Admin should enter the real fees and, if wanted, the payment portal link in System Settings. Until fees are set, every new request waits for Staff to set its fee.
 - **Tests (December 5), throwaway local database only:** new suite 41/41 (hours validation, Saturday and Sunday Pickup Dates, fees, receipt send/return/confirm, Ready for Pickup gate, waived fee, estimates, partial and full-day closures). Checked in the browser: request form fee preview, payment box, Staff payment panel, office hours editor.
 
+## UI redesign, day 1 of 7 (December 5)
+
+Plan, decisions and photo list: `UI Redesign Brief.md` (demo due December 12). Unbranded proposal: no university name, seal or logo.
+
+- **`main.jsx` split into modules** with no behaviour change: `lib/` (api, format, navigation), `components/` (ui, LedgerBackground, PhotoSlot), `pages/` (public, landing, user/*, staff/*, admin), `App.jsx`. Checked by script: every original line is kept, and no module uses a name it does not import. Production build passes.
+- **New tokens:** Fraunces (headings) and Plus Jakarta Sans (body), off-white background, larger radii, softer shadows, gold tints. These apply to every page.
+- **New packages:** `lucide-react` (icons) and `motion` (animation). The existing hash router stays.
+- **Landing page (`/`)**, signed out: floating pill nav, hero with a rotating word, animated sample request tracker, "Record verified" and estimated-date cards, photo placeholder, and the interactive "ledger" background (lens follows the pointer, click ripple, off under reduced motion). Checked in the browser at desktop and phone sizes.
+- **Log in / Create account** now live at `#/login` and `#/register`: split layout with the form and a photo panel (hidden on phones). The Dev Outbox still shows in development.
+- **Photos:** placeholders until the user sends real ones; add them in `components/PhotoSlot.jsx`.
+- **Not yet checked:** the signed-in User and Staff screens with the new fonts (the live database has no test accounts; use the throwaway local database next time).
+- **Build note:** the bundle is now over 500 kB, so plan code splitting for the polish day.
+
 ## Deferred (decided December 4; do before handling real alumni data at scale)
 
 - **Own email domain:** Gmail SMTP works, but a school or own domain (with SPF/DKIM) would keep messages out of spam and look more official.
