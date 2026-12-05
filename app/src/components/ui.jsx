@@ -74,6 +74,18 @@ export function LoadingCard({ label = 'Loading…' }) {
   );
 }
 
+/** Shown when a page could not load its data: what failed, and a way to try again. */
+export function LoadError({ what = 'this page', onRetry }) {
+  const [busy, setBusy] = React.useState(false);
+  return (
+    <div className="load-error" role="alert">
+      <h2>We couldn’t load {what}</h2>
+      <p>Check your internet connection, then try again. If it keeps happening, the service may be down for a moment.</p>
+      {onRetry && <button type="button" className="secondary" disabled={busy} onClick={async () => { setBusy(true); try { await onRetry(); } finally { setBusy(false); } }}>{busy ? 'Trying again…' : 'Try again'}</button>}
+    </div>
+  );
+}
+
 export function Wordmark() {
   return (
     <a className="wordmark" href="/">

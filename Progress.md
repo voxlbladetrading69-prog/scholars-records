@@ -261,6 +261,29 @@ Plan revised to use the design skills at every step (`UI Redesign Brief.md`, sec
   - The step bar and meter are capped at the form's 760px.
   - Re-checked as Andrea at 1366px and 375px in both looks: axe-core shows 0 violations.
 
+## UI redesign, day 5: My requests, document request form, Account (December 5)
+
+- **My requests (`pages/user/requests.jsx`, new `requests.css`):**
+  - The list comes first now: "Document requests" and "Account requests" panels, then the form.
+  - Each row shows an icon for the type, the reference number, and one line on when to expect it (Pickup Date or estimated ready date). The " · " meta strings are gone.
+  - A row opens in place (`aria-expanded`). The details show the facts (requested, copies, purpose), any note from the office, and a vertical history with the current step marked.
+  - The payment box stays visible under its row, because it is the step the User acts on.
+  - Cancelling asks inside the row ("Cancel request" / "Keep request"), not in a browser `confirm()`. Focus moves to "Keep request" and comes back afterwards.
+  - Empty states: "No requests yet" when there are none, and "No document requests open" when only account requests exist.
+- **Document request form:** the dropdown became three cards (radio inputs in a fieldset), each showing its fee per copy or "You already have one open". The right-aligned hours table was replaced by one plain sentence. The button now says "Send request", with an icon.
+  - The dashboard's "Request a document" opens My requests at the form (`sessionStorage sr_focus`, after the app shell's focus on the page title).
+- **Account (`pages/user/account.jsx`, new `account.css`):**
+  - A profile header: initials, name, email, and Account and Record status. The role is shown only for Staff and Super Admin.
+  - Separate panels: "Sign-in email", "Password" (counts the characters still needed for 12), and "Your data". "Your data" holds "Get a copy" and a red-edged "Delete your account"; its cancel button now says "Keep my account".
+- **Error states:** new `LoadError` in `components/ui.jsx` ("We couldn’t load …", plus Try again). Before this, a failed load on the User pages or Account settings left a loading skeleton forever.
+- **Copy:** User-facing text says "document requests" (the prompt, the locked tile, and the subtitles for My requests and Account). Staff screens keep "File Requests".
+- **Checked:**
+  - As Maria (approved, one request): opened a row, the cancel prompt, choosing a card, and the jump from the dashboard to the form.
+  - As Carlo (no record, no requests): the locked prompt and the empty state.
+  - Forced a failed account load in the browser, then Try again.
+  - Both looks, 1366px and 375px. axe-core shows 0 violations on My requests, Account and Overview.
+- **Not changed:** the request detail opens inline, not in a side drawer as the brief suggested. Inline works the same way on phones and keeps the history next to its row.
+
 ## Deferred (decided December 4; do before handling real alumni data at scale)
 
 - **Own email domain:** Gmail SMTP works, but a school or own domain (with SPF/DKIM) would keep messages out of spam and look more official.

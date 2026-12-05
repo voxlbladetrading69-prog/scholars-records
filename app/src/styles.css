@@ -511,3 +511,8 @@ fieldset.form-section legend { margin-bottom: 10px; }
   .wizard-steps button { justify-content: center; padding: 8px 4px; }
   .wizard-step-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 }
+
+/* Shared: a page that could not load its data. */
+.load-error { padding: 22px 24px; border: 1px solid #F0C2C2; border-left: 5px solid var(--bad-fg); border-radius: var(--radius-lg); background: var(--surface); }
+.load-error h2 { font-size: 20px; }
+.load-error p { margin: 6px 0 14px; color: var(--text-2); line-height: 1.55; }

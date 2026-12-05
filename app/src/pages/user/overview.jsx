@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Pill, ProgressBar, LoadingCard } from '../../components/ui.jsx';
+import { Pill, ProgressBar, LoadingCard, LoadError } from '../../components/ui.jsx';
 import { api, post } from '../../lib/api.js';
 import { BadgeCheck, CalendarX, ChevronRight, FilePlus2, FileText, PenLine, Clock } from 'lucide-react';
 import { RECORD_STATUS_LABELS, ROLE_LABELS, USER_FILE_STATUS_LABELS, formatDate, formatDay, accountStatusLabel, officeHoursText, closureTimeText, statusTone, closureDates, monthMatrix, recordPromptContent } from '../../lib/format.js';
@@ -154,7 +154,7 @@ function RecentRequests({ fileRequests, openAccount, approved, navigate }) {
       {openAccount > 0 && <p className="dash-note">{openAccount === 1 ? '1 account request is' : `${openAccount} account requests are`} open. <button type="button" className="link-button" onClick={() => navigate('requests')}>View</button></p>}
       {approved && (
         <div className="button-row dash-actions">
-          <button type="button" onClick={() => navigate('requests')}><FilePlus2 aria-hidden="true" /> Request a document</button>
+          <button type="button" onClick={() => { sessionStorage.setItem('sr_focus', 'file-request-form'); navigate('requests'); }}><FilePlus2 aria-hidden="true" /> Request a document</button>
           <button type="button" className="secondary" onClick={() => navigate('record')}><PenLine aria-hidden="true" /> Ask for a correction</button>
         </div>
       )}
@@ -187,11 +187,13 @@ export function UserArea({ user, page = 'overview', navigate, setMessage, showLo
   const [dialogOpen, setDialogOpen] = useState(false);
   const [includeArchived, setIncludeArchived] = useState(false);
   const [meta, setMeta] = useState(null);
+  const [loadError, setLoadError] = useState(false);
   const reload = useCallback(async () => {
     try {
+      setLoadError(false);
       const [recordData, requestData, fileData] = await Promise.all([api('/records/me'), api('/requests/me'), api(`/file-requests/me${includeArchived ? '?includeArchived=1' : ''}`)]);
       setState({ ...recordData, requests: requestData.requests, latestRequest: requestData.requests.find((item) => item.requestType === 'verification') || null, fileRequests: fileData.requests, archivedCount: fileData.archivedCount || 0 });
-    } catch (error) { setMessage(error.message); }
+    } catch (error) { setLoadError(true); }
   }, [setMessage, includeArchived]);
   useEffect(() => { reload(); }, [reload]);
   useEffect(() => { api('/file-requests/meta').then(setMeta).catch(() => {}); }, []);
@@ -202,9 +204,8 @@ export function UserArea({ user, page = 'overview', navigate, setMessage, showLo
     api('/closure-days').then(setClosureData).catch(() => {});
   }, []);
 
+  // Asked inside the request row first (CancelFileRequest).
   async function cancelFile(request) {
-    const paid = ['proof_submitted', 'confirmed'].includes(request.paymentStatus);
-    if (!window.confirm(`Cancel ${request.referenceNumber}? You can make a new request later.${paid ? ' You already sent a payment: ask the Registrar / Alumni Office about a refund.' : ''}`)) return;
     try { setMessage((await post(`/file-requests/${request.id}/cancel`)).message); await reload(); }
     catch (error) { setMessage(error.message); await reload(); }
   }
@@ -216,10 +217,13 @@ export function UserArea({ user, page = 'overview', navigate, setMessage, showLo
     if (user.role === 'user' && state.recordStatus !== 'approved') setDialogOpen(true);
   }, [state, showLoginPrompt]);
 
+  if (!state && loadError) return <LoadError what="your record" onRetry={reload} />;
   if (!state) return <LoadingCard label="Loading your record…" />;
   const prompt = recordPromptContent(state);
   const approved = state.recordStatus === 'approved';
   const goToRecord = () => navigate('record');
+  // Scrolls by script: the router owns the URL hash.
+  const scrollToForm = () => { const el = document.getElementById('file-request-form'); el?.scrollIntoView({ block: 'start', behavior: 'smooth' }); el?.querySelector('h2')?.focus({ preventScroll: true }); };
   const openAccount = state.requests.filter((request) => ['pending', 'under_review', 'needs_correction'].includes(request.status)).length;
   const dialog = dialogOpen && <RecordPromptDialog content={prompt} onAction={goToRecord} onClose={() => setDialogOpen(false)} />;
 
@@ -238,10 +242,9 @@ export function UserArea({ user, page = 'overview', navigate, setMessage, showLo
       <>
         {dialog}
         <PickupReminders fileRequests={state.fileRequests} meta={meta} closures={closureData?.closures} />
-        {approved
-          ? <FileRequestForm meta={meta} fileRequests={state.fileRequests} onCreated={reload} setMessage={setMessage} />
-          : user.role === 'user' && <RecordPrompt content={{ ...(prompt || {}), title: 'File requests are locked', body: ['submitted', 'under_review'].includes(state.recordStatus) ? 'You can request files as soon as Staff approve your record.' : 'You can request files once Staff approve your record. Finish and submit it first.' }} onAction={goToRecord} />}
-        <MyRequests requests={state.requests} fileRequests={state.fileRequests} archivedCount={state.archivedCount} includeArchived={includeArchived} onToggleArchived={setIncludeArchived} onCancelFile={cancelFile} setMessage={setMessage} meta={meta} onChanged={reload} />
+        {!approved && user.role === 'user' && <RecordPrompt content={{ ...(prompt || {}), title: 'Document requests are locked', body: ['submitted', 'under_review'].includes(state.recordStatus) ? 'You can request documents as soon as Staff approve your record.' : 'You can request documents once Staff approve your record. Finish and submit it first.' }} onAction={goToRecord} />}
+        <MyRequests requests={state.requests} fileRequests={state.fileRequests} archivedCount={state.archivedCount} includeArchived={includeArchived} onToggleArchived={setIncludeArchived} onCancelFile={cancelFile} onNewRequest={approved && meta ? scrollToForm : null} setMessage={setMessage} meta={meta} onChanged={reload} />
+        {approved && <FileRequestForm meta={meta} fileRequests={state.fileRequests} onCreated={reload} setMessage={setMessage} />}
       </>
     );
   }
@@ -249,14 +252,16 @@ export function UserArea({ user, page = 'overview', navigate, setMessage, showLo
   if (page === 'account') {
     return (
       <>
-        <section className="card">
-          <h2>Your account</h2>
-          <dl className="rows">
-            <div><dt>Name</dt><dd>{[user.firstName, user.lastName].filter(Boolean).join(' ') || '—'}</dd></div>
-            <div><dt>Email</dt><dd>{user.email}</dd></div>
-            <div><dt>Role</dt><dd>{ROLE_LABELS[user.role]}</dd></div>
-            <div><dt>Account status</dt><dd><Pill tone={user.accountStatus === 'active' ? 'ok' : 'bad'}>{accountStatusLabel(user.accountStatus)}</Pill></dd></div>
-            <div><dt>Verification</dt><dd><Pill tone={statusTone(state.recordStatus)}>{RECORD_STATUS_LABELS[state.recordStatus] || state.recordStatus}</Pill></dd></div>
+        <section className="dash-panel account-profile" aria-labelledby="account-name">
+          <span className="account-avatar" aria-hidden="true">{[user.firstName, user.lastName].filter(Boolean).map((part) => part[0]).join('').toUpperCase() || '?'}</span>
+          <div className="account-profile-text">
+            <h2 id="account-name">{[user.firstName, user.lastName].filter(Boolean).join(' ') || 'Your account'}</h2>
+            <p>{user.email}</p>
+          </div>
+          <dl className="account-status">
+            <div><dt>Account</dt><dd><Pill tone={user.accountStatus === 'active' ? 'ok' : 'bad'}>{accountStatusLabel(user.accountStatus)}</Pill></dd></div>
+            <div><dt>Record</dt><dd><Pill tone={statusTone(state.recordStatus)}>{RECORD_STATUS_LABELS[state.recordStatus] || state.recordStatus}</Pill></dd></div>
+            {user.role !== 'user' && <div><dt>Role</dt><dd><Pill tone="neutral">{ROLE_LABELS[user.role]}</Pill></dd></div>}
           </dl>
         </section>
         <AccountSettings user={user} setMessage={setMessage} onChanged={reload} />

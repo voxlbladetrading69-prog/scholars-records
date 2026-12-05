@@ -1,0 +1,86 @@
+/* My requests and the document request form (day 5). Builds on dashboard.css (.dash-panel, .request-rows-icon, .dash-empty). */
+
+.req-panel { margin-bottom: 20px; }
+.req-panel .dash-panel-head { flex-wrap: wrap; }
+
+/* The list: one row per request, opens in place to show details and history. */
+.req-list { list-style: none; margin: 4px 0 0; padding: 0; }
+.req + .req { border-top: 1px solid var(--border); }
+.req-head { display: flex; align-items: center; gap: 14px; width: calc(100% + 16px); min-height: 72px; margin: 0 -8px; padding: 12px 8px; border: 0; border-radius: var(--radius); background: none; color: var(--text); text-align: left; font-weight: 600; }
+.req-head:hover { background: var(--surface-2); }
+.req-head:disabled:hover { background: none; }
+.req-head .request-rows-text { display: grid; gap: 2px; }
+.req-ref { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; color: var(--muted); font-size: 14px; font-weight: 500; font-variant-numeric: tabular-nums; }
+.req-archived { padding: 1px 8px; border-radius: 999px; background: var(--neutral-bg); color: var(--neutral-fg); font-size: 12.5px; font-weight: 700; }
+.req-next { color: var(--text-2); font-size: 14.5px; font-weight: 600; }
+.req-chevron { width: 18px; height: 18px; flex-shrink: 0; color: var(--muted); transition: transform .18s ease; }
+.req.is-open .req-chevron { transform: rotate(180deg); }
+@media (prefers-reduced-motion: reduce) { .req-chevron { transition: none; } }
+
+/* The payment step stays visible under its row: it is the thing the person has to act on. */
+.req > .payment-box { margin: 0 0 14px 52px; }
+
+.req-detail { margin: 0 0 16px 52px; padding: 16px 18px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--bg); }
+.req-detail > :last-child { margin-bottom: 0; }
+.req-detail .message { margin-bottom: 14px; }
+.req-text { margin: 0 0 14px; color: var(--text-2); line-height: 1.55; }
+
+.req-facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px 20px; margin: 0 0 16px; }
+.req-facts dt { color: var(--muted); font-size: 13.5px; font-weight: 600; }
+.req-facts dd { margin: 2px 0 0; color: var(--text); font-weight: 600; overflow-wrap: anywhere; }
+
+/* History: newest step last, marked as where the request is now. */
+.req-timeline { list-style: none; margin: 0 0 16px; padding: 0; }
+.req-timeline li { position: relative; display: flex; gap: 14px; padding-bottom: 14px; }
+.req-timeline li:last-child { padding-bottom: 0; }
+.req-timeline li:not(:last-child)::before { content: ''; position: absolute; left: 6px; top: 16px; bottom: -2px; width: 2px; background: var(--border-strong); }
+.req-timeline-dot { position: relative; width: 14px; height: 14px; margin-top: 4px; flex-shrink: 0; border: 2px solid var(--border-strong); border-radius: 50%; background: var(--surface); }
+.req-timeline li.is-current .req-timeline-dot { border-color: var(--maroon-700); background: var(--maroon-700); box-shadow: 0 0 0 4px var(--maroon-100); }
+.req-timeline strong { display: block; color: var(--text); }
+.req-timeline time { display: block; color: var(--muted); font-size: 14px; }
+.req-timeline p { margin: 4px 0 0; color: var(--text-2); font-size: 14.5px; line-height: 1.5; }
+
+.req-confirm { padding: 14px 16px; border: 1px solid #F0C2C2; border-left: 4px solid var(--bad-fg); border-radius: var(--radius); background: var(--bad-bg); }
+.req-confirm p { margin: 0 0 12px; color: var(--text); line-height: 1.5; }
+
+/* Document request form. */
+.req-form { margin-bottom: 20px; scroll-margin-top: 16px; }
+.req-form h2:focus { outline: none; }
+.req-form-lead { margin: 6px 0 0; max-width: 64ch; color: var(--text-2); line-height: 1.55; }
+.req-form .form { max-width: 760px; }
+
+.doc-choice { margin: 0; padding: 0; border: 0; min-width: 0; }
+.doc-choice legend { padding: 0; margin-bottom: 8px; color: var(--text); font-size: 15px; font-weight: 600; }
+.doc-choice-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+.form label.doc-option { position: relative; display: flex; align-items: flex-start; gap: 12px; min-height: 76px; padding: 14px; border: 1.5px solid var(--border-strong); border-radius: var(--radius); background: var(--surface); cursor: pointer; transition: border-color .15s ease, background-color .15s ease; }
+.doc-option:hover { border-color: var(--maroon-700); }
+.doc-option input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+.doc-option:has(input:focus-visible) { box-shadow: var(--focus); }
+.doc-option.is-selected { border-color: var(--maroon-700); background: var(--maroon-50); box-shadow: inset 0 0 0 1px var(--maroon-700); }
+.doc-option.is-selected:has(input:focus-visible) { box-shadow: inset 0 0 0 1px var(--maroon-700), var(--focus); }
+.doc-option.is-disabled { cursor: not-allowed; background: var(--surface-2); border-style: dashed; }
+.doc-option.is-disabled:hover { border-color: var(--border-strong); }
+.doc-option-icon { display: grid; place-items: center; width: 36px; height: 36px; flex-shrink: 0; border-radius: 10px; background: var(--maroon-50); color: var(--maroon-700); }
+.doc-option.is-selected .doc-option-icon { background: var(--maroon-700); color: #fff; }
+.doc-option-icon svg { width: 18px; height: 18px; }
+.doc-option-text { display: grid; gap: 2px; line-height: 1.35; }
+.doc-option-text span { color: var(--muted); font-size: 14px; font-weight: 500; }
+.doc-option.is-disabled .doc-option-text strong { color: var(--text-2); }
+
+.req-form-row { grid-template-columns: 120px minmax(0, 1fr); }
+
+@media (max-width: 900px) {
+  .req-form { scroll-margin-top: 84px; }
+  .doc-choice-grid { grid-template-columns: minmax(0, 1fr); }
+  .form label.doc-option { min-height: 0; }
+}
+@media (max-width: 560px) {
+  .req-head { gap: 10px; align-items: flex-start; }
+  .req-head .request-rows-icon { display: none; }
+  .req-head .pill { margin-top: 1px; }
+  .req-chevron { margin-top: 3px; }
+  .req > .payment-box, .req-detail { margin-left: 0; }
+  .req-detail { padding: 14px; }
+  .req-form-row { grid-template-columns: minmax(0, 1fr); }
+  .req-copies input { max-width: 120px; }
+}

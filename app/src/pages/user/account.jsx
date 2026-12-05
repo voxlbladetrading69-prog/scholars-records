@@ -1,5 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { LoadingCard } from '../../components/ui.jsx';
+import { Download, KeyRound, Mail, Send, ShieldCheck, Trash2 } from 'lucide-react';
+import { LoadingCard, LoadError } from '../../components/ui.jsx';
+import '../../account.css';
 import { useEmailMode, api, post, uploadDocument } from '../../lib/api.js';
 import { displayValue, CORRECTION_FIELD_OPTIONS, CORRECTION_DOCUMENT_TYPES } from '../../lib/format.js';
 
@@ -10,7 +12,8 @@ export function AccountSettings({ user, setMessage, onChanged }) {
   const [passwordForm, setPasswordForm] = useState({ currentPassword: '', newPassword: '', confirm: '' });
   const [deletionForm, setDeletionForm] = useState({ open: false, message: '', currentPassword: '', understood: false });
   const [busy, setBusy] = useState('');
-  const load = useCallback(() => api('/account').then(setAccount).catch((error) => setMessage(error.message)), [setMessage]);
+  const [loadError, setLoadError] = useState(false);
+  const load = useCallback(() => { setLoadError(false); return api('/account').then(setAccount).catch(() => setLoadError(true)); }, []);
   useEffect(() => { load(); }, [load]);
 
   async function run(key, work) {
@@ -20,71 +23,77 @@ export function AccountSettings({ user, setMessage, onChanged }) {
     finally { setBusy(''); }
   }
 
+  if (!account && loadError) return <LoadError what="your account settings" onRetry={load} />;
   if (!account) return <LoadingCard label="Loading account settings…" />;
   const passwordMismatch = passwordForm.confirm && passwordForm.newPassword !== passwordForm.confirm;
+  const closeDeletion = () => setDeletionForm({ open: false, message: '', currentPassword: '', understood: false });
   return (
-    <section className="card" id="account-settings">
-      <h2>Account settings</h2>
-      <div className="settings-grid">
-        <div>
-          <h3>Email</h3>
-          <p className="muted small">You log in with <strong>{account.email}</strong>.</p>
+    <div id="account-settings">
+      <div className="account-grid">
+        <section className="dash-panel account-panel" aria-labelledby="account-email-title">
+          <h2 id="account-email-title"><Mail aria-hidden="true" /> Sign-in email</h2>
+          <p className="account-lead">You log in with <strong>{account.email}</strong>.</p>
           {account.pendingEmail && (
             <div className="info-box">
-              <p>Waiting for you to confirm <strong>{account.pendingEmail}</strong>. Open the link sent there; until then your current email stays in use.</p>
+              <p>Waiting for you to confirm <strong>{account.pendingEmail}</strong>. Open the link sent there. Until then, your current email stays in use.</p>
               <button type="button" className="secondary" disabled={busy === 'cancel-email'} onClick={() => run('cancel-email', () => api('/account/email/pending', { method: 'DELETE' }))}>Cancel email change</button>
             </div>
           )}
           {emailMode === 'off' ? <p className="muted small">Changing your email needs a confirmation email, which is not available yet. Contact the Registrar / Alumni Office.</p> : (
           <form className="form" onSubmit={async (event) => { event.preventDefault(); if (await run('email', () => post('/account/email', emailForm))) setEmailForm({ newEmail: '', currentPassword: '' }); }}>
             <label>New email<input type="email" value={emailForm.newEmail} onChange={(e) => setEmailForm({ ...emailForm, newEmail: e.target.value })} autoComplete="email" /></label>
-            <label>Current password<input type="password" value={emailForm.currentPassword} onChange={(e) => setEmailForm({ ...emailForm, currentPassword: e.target.value })} autoComplete="current-password" /></label>
-            <div className="button-row"><button type="submit" className="secondary" disabled={busy === 'email' || !emailForm.newEmail || !emailForm.currentPassword}>Send verification link</button></div>
+            <label>Current password<input type="password" value={emailForm.currentPassword} onChange={(e) => setEmailForm({ ...emailForm, currentPassword: e.target.value })} autoComplete="current-password" /><small>We send a confirmation link to the new email. Your email changes once you open it.</small></label>
+            <div className="button-row"><button type="submit" className="secondary" disabled={busy === 'email' || !emailForm.newEmail || !emailForm.currentPassword}><Send aria-hidden="true" /> {busy === 'email' ? 'Sending…' : 'Send confirmation link'}</button></div>
           </form>)}
-        </div>
-        <div>
-          <h3>Password</h3>
+        </section>
+
+        <section className="dash-panel account-panel" aria-labelledby="account-password-title">
+          <h2 id="account-password-title"><KeyRound aria-hidden="true" /> Password</h2>
+          <p className="account-lead">Use at least 12 characters. A short sentence is easier to remember.</p>
           <form className="form" onSubmit={async (event) => { event.preventDefault(); if (await run('password', () => post('/account/password', passwordForm))) setPasswordForm({ currentPassword: '', newPassword: '', confirm: '' }); }}>
             <label>Current password<input type="password" value={passwordForm.currentPassword} onChange={(e) => setPasswordForm({ ...passwordForm, currentPassword: e.target.value })} autoComplete="current-password" /></label>
-            <label>New password (at least 12 characters)<input type="password" value={passwordForm.newPassword} onChange={(e) => setPasswordForm({ ...passwordForm, newPassword: e.target.value })} autoComplete="new-password" minLength={12} /></label>
-            <label>Repeat new password<input type="password" value={passwordForm.confirm} onChange={(e) => setPasswordForm({ ...passwordForm, confirm: e.target.value })} autoComplete="new-password" aria-invalid={Boolean(passwordMismatch)} /></label>
-            {passwordMismatch && <p className="field-error">The new passwords do not match.</p>}
-            <div className="button-row"><button type="submit" className="secondary" disabled={busy === 'password' || !passwordForm.currentPassword || passwordForm.newPassword.length < 12 || passwordForm.newPassword !== passwordForm.confirm}>Change password</button></div>
+            <label>New password<input type="password" value={passwordForm.newPassword} onChange={(e) => setPasswordForm({ ...passwordForm, newPassword: e.target.value })} autoComplete="new-password" minLength={12} aria-describedby="new-password-hint" /><small id="new-password-hint">{passwordForm.newPassword && passwordForm.newPassword.length < 12 ? `${12 - passwordForm.newPassword.length} more characters needed.` : 'At least 12 characters.'}</small></label>
+            <label>Repeat new password<input type="password" value={passwordForm.confirm} onChange={(e) => setPasswordForm({ ...passwordForm, confirm: e.target.value })} autoComplete="new-password" aria-invalid={Boolean(passwordMismatch)} aria-describedby={passwordMismatch ? 'password-mismatch' : undefined} />{passwordMismatch && <small id="password-mismatch" className="field-error">The new passwords don’t match.</small>}</label>
+            <div className="button-row"><button type="submit" className="secondary" disabled={busy === 'password' || !passwordForm.currentPassword || passwordForm.newPassword.length < 12 || passwordForm.newPassword !== passwordForm.confirm}><KeyRound aria-hidden="true" /> {busy === 'password' ? 'Changing…' : 'Change password'}</button></div>
           </form>
-        </div>
+        </section>
       </div>
 
-      <h3>Your data</h3>
-      <div className="settings-grid">
-        <div>
-          <p className="muted small">Get a copy of the personal data this system holds about you. Staff prepare it, then you can download it from My Requests for a limited time.</p>
-          <button type="button" className="secondary" disabled={busy === 'copy' || account.openDataCopy} onClick={() => run('copy', () => post('/account-requests/data-copy'))}>{account.openDataCopy ? 'Copy requested' : 'Request a copy of my data'}</button>
+      <section className="dash-panel account-panel account-data" aria-labelledby="account-data-title">
+        <h2 id="account-data-title"><ShieldCheck aria-hidden="true" /> Your data</h2>
+        <div className="account-data-grid">
+          <div>
+            <h3>Get a copy</h3>
+            <p className="account-lead">Staff prepare a file with the personal data this system holds about you. You download it from My requests, for a limited time.</p>
+            <button type="button" className="secondary" disabled={busy === 'copy' || account.openDataCopy} onClick={() => run('copy', () => post('/account-requests/data-copy'))}><Download aria-hidden="true" /> {account.openDataCopy ? 'Copy requested' : 'Request a copy of my data'}</button>
+          </div>
+          <div className="account-danger">
+            <h3>Delete your account</h3>
+            <p className="account-lead">This erases your name, record, contact details and documents. Request numbers and their history stay, shown as “Deleted user”. It can’t be undone.</p>
+            {account.openDeletion ? <p className="info-box">Your deletion request is waiting for Staff. You can keep using your account until then.</p>
+              : account.deletionBlockers.length ? (
+                <div className="info-box"><p><strong>You can’t request deletion yet:</strong></p><ul>{account.deletionBlockers.map((text) => <li key={text}>{text}</li>)}</ul></div>
+              ) : !deletionForm.open ? (
+                <button type="button" className="danger" onClick={() => setDeletionForm({ ...deletionForm, open: true })}><Trash2 aria-hidden="true" /> Request account deletion…</button>
+              ) : (
+                <form className="form account-delete-form" onSubmit={async (event) => {
+                  event.preventDefault();
+                  if (await run('delete', () => post('/account-requests/deletion', { message: deletionForm.message, currentPassword: deletionForm.currentPassword }))) closeDeletion();
+                }}>
+                  <label>Anything Staff should know (optional)<textarea value={deletionForm.message} onChange={(e) => setDeletionForm({ ...deletionForm, message: e.target.value })} maxLength={1000} /></label>
+                  <label>Current password<input type="password" value={deletionForm.currentPassword} onChange={(e) => setDeletionForm({ ...deletionForm, currentPassword: e.target.value })} autoComplete="current-password" /></label>
+                  <label className="check"><input type="checkbox" checked={deletionForm.understood} onChange={(e) => setDeletionForm({ ...deletionForm, understood: e.target.checked })} /> I understand my personal data will be erased once Staff complete this request.</label>
+                  <div className="button-row">
+                    <button type="submit" className="danger" disabled={busy === 'delete' || !deletionForm.understood || !deletionForm.currentPassword}>{busy === 'delete' ? 'Sending…' : 'Send deletion request'}</button>
+                    <button type="button" className="secondary" onClick={closeDeletion}>Keep my account</button>
+                  </div>
+                </form>
+              )}
+            {user.role !== 'user' && <p className="muted small">Staff and Super Admin accounts need their role removed by a Super Admin before deletion.</p>}
+          </div>
         </div>
-        <div>
-          <p className="muted small">Deleting your account erases your name, record, contact details, and documents. Request numbers and history stay, shown as "Deleted user". This cannot be undone.</p>
-          {account.openDeletion ? <p className="info-box">Your deletion request is waiting for Staff. You can keep using your account until then.</p>
-            : account.deletionBlockers.length ? (
-              <div className="info-box"><p><strong>You cannot request deletion yet:</strong></p><ul>{account.deletionBlockers.map((text) => <li key={text}>{text}</li>)}</ul></div>
-            ) : !deletionForm.open ? (
-              <button type="button" className="danger" onClick={() => setDeletionForm({ ...deletionForm, open: true })}>Request account deletion…</button>
-            ) : (
-              <form className="form inset" onSubmit={async (event) => {
-                event.preventDefault();
-                if (await run('delete', () => post('/account-requests/deletion', { message: deletionForm.message, currentPassword: deletionForm.currentPassword }))) setDeletionForm({ open: false, message: '', currentPassword: '', understood: false });
-              }}>
-                <label>Anything Staff should know (optional)<textarea value={deletionForm.message} onChange={(e) => setDeletionForm({ ...deletionForm, message: e.target.value })} maxLength={1000} /></label>
-                <label>Current password<input type="password" value={deletionForm.currentPassword} onChange={(e) => setDeletionForm({ ...deletionForm, currentPassword: e.target.value })} autoComplete="current-password" /></label>
-                <label className="check"><input type="checkbox" checked={deletionForm.understood} onChange={(e) => setDeletionForm({ ...deletionForm, understood: e.target.checked })} /> I understand my personal data will be erased once Staff complete this request.</label>
-                <div className="button-row">
-                  <button type="submit" className="danger" disabled={busy === 'delete' || !deletionForm.understood || !deletionForm.currentPassword}>Send deletion request</button>
-                  <button type="button" className="secondary" onClick={() => setDeletionForm({ open: false, message: '', currentPassword: '', understood: false })}>Cancel</button>
-                </div>
-              </form>
-            )}
-          {user.role !== 'user' && <p className="muted small">Staff and Super Admin accounts need their role removed by a Super Admin before deletion.</p>}
-        </div>
-      </div>
-    </section>
+      </section>
+    </div>
   );
 }
 

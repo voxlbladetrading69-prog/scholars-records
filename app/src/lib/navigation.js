@@ -15,8 +15,8 @@ export function useHashRoute() {
 export const USER_PAGES = [
   { key: 'overview', label: 'Overview' },
   { key: 'record', label: 'My record', subtitle: 'The details Staff use to verify you.' },
-  { key: 'requests', label: 'My requests', subtitle: 'Request files and follow every request you have made.' },
-  { key: 'account', label: 'Account', subtitle: 'Your sign-in details, your data rights, and account requests.' }
+  { key: 'requests', label: 'My requests', subtitle: 'Follow each request from start to pickup, or ask for a new document.' },
+  { key: 'account', label: 'Account', subtitle: 'Your sign-in details, and a copy or deletion of your data.' }
 ];
 
 export const STAFF_PAGES = [

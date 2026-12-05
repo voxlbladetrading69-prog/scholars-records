@@ -162,9 +162,9 @@ export function recordPromptContent({ recordStatus, latestRequest, resubmissionB
   const reference = latestRequest?.referenceNumber;
   switch (recordStatus) {
     case 'not_started':
-      return { tone: 'action', title: 'Complete your record', body: 'Most features, including file requests, stay locked until Staff approve your record. It saves as you go, so you can finish it later.', action: 'Start my record' };
+      return { tone: 'action', title: 'Complete your record', body: 'Most features, including document requests, stay locked until Staff approve your record. It saves as you go, so you can finish it later.', action: 'Start my record' };
     case 'draft':
-      return { tone: 'action', title: 'Complete your record', body: 'Your draft is saved. Finish the required fields and submit it for verification to unlock file requests and other features.', action: 'Continue my record' };
+      return { tone: 'action', title: 'Complete your record', body: 'Your draft is saved. Finish the required fields and submit it for verification to unlock document requests and other features.', action: 'Continue my record' };
     case 'needs_correction':
       return { tone: 'feedback', title: 'Review staff feedback', body: 'Staff returned your record for correction. Update it and resubmit; your request keeps the same reference number.', reason: latestRequest?.staffReason, action: 'Review and resubmit' };
     case 'rejected':
@@ -181,7 +181,7 @@ export function recordPromptContent({ recordStatus, latestRequest, resubmissionB
 }
 
 export const USER_FEATURES = [
-  { key: 'file_requests', label: 'File requests', detail: 'Transcript of Records, Certificate of Graduation, and other documents.' },
+  { key: 'file_requests', label: 'Document requests', detail: 'Transcript of Records, Certificate of Graduation, and other documents.' },
   { key: 'corrections', label: 'Correction requests', detail: 'Ask Staff to fix a locked field in your approved record.' },
   { key: 'sharing', label: 'Sharing and privacy', detail: 'Choose what may be shared about you.' }
 ];
