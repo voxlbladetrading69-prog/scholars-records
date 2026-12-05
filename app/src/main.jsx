@@ -1452,6 +1452,41 @@ function BlockForm({ onBlock, disabled }) {
 
 const ACCOUNT_TYPE_FILTERS = [{ key: '', label: 'All types' }, ...Object.entries(REQUEST_TYPE_LABELS).map(([key, label]) => ({ key, label }))];
 
+/**
+ * Views inside a Staff page. Wide screens: segmented buttons, split into labelled groups.
+ * Phones: when there are more than four views, one labelled dropdown (with the same groups) replaces them.
+ */
+function ViewSwitcher({ label, groups, value, onChange, compact = false }) {
+  const options = groups.flatMap((group) => group.options);
+  const text = (option) => `${option.label}${option.count ? ` (${option.count})` : ''}`;
+  const collapses = options.length > 4;
+  return (
+    <div className={`view-switcher${collapses ? ' collapses' : ''}${compact ? ' compact' : ''}`}>
+      <div className="view-groups" role="group" aria-label={label}>
+        {groups.map((group, index) => (
+          <div key={group.title || index} className="view-group" role={group.title ? 'group' : undefined} aria-label={group.title || undefined}>
+            {group.title && <span className="view-group-label" aria-hidden="true">{group.title}</span>}
+            <div className="tabs">
+              {group.options.map((option) => (
+                <button key={option.key} type="button" aria-pressed={value === option.key} className={value === option.key ? 'tab active' : 'tab'} onClick={() => onChange(option.key)}>{text(option)}</button>
+              ))}
+            </div>
+          </div>
+        ))}
+      </div>
+      {collapses && (
+        <label className="view-select">{label}
+          <select value={value} onChange={(event) => onChange(event.target.value)}>
+            {groups.map((group, index) => (group.title
+              ? <optgroup key={group.title} label={group.title}>{group.options.map((option) => <option key={option.key} value={option.key}>{text(option)}</option>)}</optgroup>
+              : group.options.map((option) => <option key={option.key || index} value={option.key}>{text(option)}</option>)))}
+          </select>
+        </label>
+      )}
+    </div>
+  );
+}
+
 function AccountRequestsPanel({ currentUser, setMessage }) {
   const [view, setView] = useState('open');
   const [type, setType] = useState('');
@@ -1477,11 +1512,9 @@ function AccountRequestsPanel({ currentUser, setMessage }) {
         <div><h2>Account Requests</h2><p className="muted">Verification, correction, deletion, and copy-of-data requests, oldest first. Not claimed: the first decision saved wins. Your own requests never appear here.</p></div>
         <button type="button" className="secondary" onClick={load}>Refresh</button>
       </div>
-      <div className="tabs">
-        {STAFF_VIEWS.map((item) => <button key={item.key} type="button" aria-pressed={view === item.key} className={view === item.key ? 'tab active' : 'tab'} onClick={() => setView(item.key)}>{item.label}</button>)}
-      </div>
-      <div className="tabs compact type-filter" role="group" aria-label="Request type">
-        {ACCOUNT_TYPE_FILTERS.map((item) => <button key={item.key} type="button" aria-pressed={type === item.key} className={type === item.key ? 'tab active' : 'tab'} onClick={() => setType(item.key)}>{item.label}{item.key && openCounts[item.key] ? ` (${openCounts[item.key]})` : ''}</button>)}
+      <div className="filter-bar">
+        <ViewSwitcher label="Show" groups={[{ options: STAFF_VIEWS }]} value={view} onChange={setView} />
+        <ViewSwitcher label="Request type" compact groups={[{ options: ACCOUNT_TYPE_FILTERS.map((item) => ({ ...item, count: item.key ? openCounts[item.key] : 0 })) }]} value={type} onChange={setType} />
       </div>
       {requests.length === 0 ? <p className="empty">No requests here.</p> : (
         <ul className="list">
@@ -1514,6 +1547,12 @@ const FILE_VIEWS = [
   { key: 'mine', label: 'My Claimed Requests' },
   { key: 'handled', label: 'Handled by Me' },
   { key: 'closed', label: 'Closed' }
+];
+const FILE_VIEW_GROUPS = [
+  { title: 'Queue', keys: ['pending', 'ongoing', 'ready_for_pickup', 'not_collected'] },
+  { title: 'Payments', keys: ['payment', 'fee'] },
+  { title: 'Yours', keys: ['mine', 'handled'] },
+  { title: 'History', keys: ['closed'] }
 ];
 
 /** Client-side copy of the server's Pickup Date rule, so Staff see the problem before saving. */
@@ -1728,13 +1767,8 @@ function FileRequestsPanel({ currentUser, setMessage }) {
         <div><h2>File Requests</h2><p className="muted">Oldest first. Claim a request to see its details; your own requests never appear here.</p></div>
         <button type="button" className="secondary" onClick={load}>Refresh</button>
       </div>
-      <div className="tabs">
-        {FILE_VIEWS.map((item) => (
-          <button key={item.key} type="button" aria-pressed={view === item.key} className={view === item.key ? 'tab active' : 'tab'} onClick={() => setView(item.key)}>
-            {item.label}{(item.countKey ? data.paymentCounts?.[item.countKey] : data.counts[item.key]) ? ` (${item.countKey ? data.paymentCounts[item.countKey] : data.counts[item.key]})` : ''}
-          </button>
-        ))}
-      </div>
+      <ViewSwitcher label="Show" value={view} onChange={setView}
+        groups={FILE_VIEW_GROUPS.map((group) => ({ title: group.title, options: group.keys.map((key) => { const item = FILE_VIEWS.find((view) => view.key === key); return { ...item, count: item.countKey ? data.paymentCounts?.[item.countKey] : data.counts[item.key] }; }) }))} />
       {data.flagged > 0 && <p className="message message-bad">{data.flagged} Ready for Pickup request{data.flagged === 1 ? ' has its' : 's have their'} Pickup Date on a published closure day. Open {data.flagged === 1 ? 'it' : 'them'} from Ready for Pickup to change the date.</p>}
       {view !== 'closed' && <label className="check small"><input type="checkbox" checked={includeArchived} onChange={(e) => setIncludeArchived(e.target.checked)} /> Include archived</label>}
       {data.requests.length === 0 ? <p className="empty">No requests here.</p> : (
@@ -1828,9 +1862,7 @@ function AnnouncementsPanel({ setMessage }) {
         {editing === null && <button type="button" onClick={() => setEditing({})}>New announcement</button>}
       </div>
       {editing !== null && <AnnouncementEditor key={editing.id || 'new'} initial={editing} setMessage={setMessage} onCancel={() => setEditing(null)} onSaved={() => { setEditing(null); load(); }} />}
-      <div className="tabs">
-        {ANNOUNCEMENT_VIEWS.map((item) => <button key={item.key} type="button" aria-pressed={view === item.key} className={view === item.key ? 'tab active' : 'tab'} onClick={() => setView(item.key)}>{item.label}</button>)}
-      </div>
+      <ViewSwitcher label="Show" groups={[{ options: ANNOUNCEMENT_VIEWS }]} value={view} onChange={setView} />
       {items.length === 0 ? <p className="empty">Nothing here.</p> : (
         <ul className="announcement-list">
           {items.map((item) => (
@@ -1942,9 +1974,7 @@ function ClosureDaysPanel({ currentUser, setMessage }) {
         {editing === null && <button type="button" onClick={() => setEditing({})}>Add closure</button>}
       </div>
       {editing !== null && <ClosureEditor key={editing.id || 'new'} initial={editing} today={data.today} setMessage={setMessage} onCancel={() => setEditing(null)} onSaved={() => { setEditing(null); load(); }} />}
-      <div className="tabs">
-        {CLOSURE_VIEWS.map((item) => <button key={item.key} type="button" aria-pressed={view === item.key} className={view === item.key ? 'tab active' : 'tab'} onClick={() => setView(item.key)}>{item.label}</button>)}
-      </div>
+      <ViewSwitcher label="Show" groups={[{ options: CLOSURE_VIEWS }]} value={view} onChange={setView} />
       {data.closures.length === 0 ? <p className="empty">Nothing here.</p> : (
         <ul className="list">
           {data.closures.map((closure) => (

@@ -420,3 +420,27 @@ fieldset.form-section legend { padding: 0; margin-bottom: 4px; font-family: var(
   .menu-toggle { padding: 8px 12px; }
   .wordmark-text { font-size: 18px; }
 }
+
+/* ---- View switcher (filters inside Staff pages) ---- */
+.view-switcher { margin: 0 0 16px; }
+.view-groups { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 12px 20px; }
+.view-group { display: grid; gap: 4px; }
+.view-group-label { padding-left: 4px; font-size: 12px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
+.view-switcher .tabs { margin: 0; flex-wrap: nowrap; }
+.view-switcher .tab { white-space: nowrap; }
+.view-switcher.compact .tab { font-weight: 500; }
+.view-select { display: none; gap: 6px; font-size: 15px; font-weight: 600; }
+.view-select select { width: 100%; }
+.filter-bar { display: grid; gap: 4px; }
+.filter-bar .view-switcher { margin-bottom: 8px; }
+.filter-bar + * { margin-top: 8px; }
+@media (max-width: 1100px) { .view-switcher .tabs { flex-wrap: wrap; } }
+@media (max-width: 760px) {
+  .view-switcher.collapses .view-groups { display: none; }
+  .view-switcher.collapses .view-select { display: grid; }
+}
+@media (max-width: 760px) {
+  .view-switcher:not(.collapses) .view-groups, .view-switcher:not(.collapses) .view-group { width: 100%; }
+  .view-switcher:not(.collapses) .tabs { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; }
+  .view-switcher:not(.collapses) .tab { padding-left: 8px; padding-right: 8px; }
+}

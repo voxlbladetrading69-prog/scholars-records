@@ -150,6 +150,7 @@ The look changed; features and rules did not. Chosen by the user from three dire
 - **Staff pages:** the card's repeated title is now visually hidden (kept for screen readers) and the page subtitle dropped, so each page has one heading. Destructive buttons inside lists (Cancel closure, Archive, Remove Staff) are outlined red instead of solid red. Header buttons no longer wrap. Audit log filters line up in one row, and audit details read "Fee amount: 100" instead of "feeAmount: 100".
 - **Everywhere:** skeleton loading cards instead of bare "Loading…" text. The side menu scrolls on its own on long pages. Every checkbox and radio row is a 44px target. On phones under 420px the Menu button is icon-only (still labelled for screen readers), and the office-hours editor stacks its time fields.
 - **Checked** on the throwaway local database at 375px across 11 pages: no text under 4.5:1 contrast, no tap target under 44px, no horizontal scrolling.
+- **Simpler Staff filters:** one shared `ViewSwitcher` for File Requests, Account Requests, Announcements and Closure Days. File Requests' nine views are grouped under labels (Queue, Payments, Yours, History) with counts. On phones, any filter with more than four choices becomes one labelled dropdown (grouped the same way) instead of five rows of wrapped buttons; shorter filters share one even row. Checked at desktop and 375px, and with the keyboard.
 
 ## Office hours, partial closures, fees and estimated ready date (December 5)
 
