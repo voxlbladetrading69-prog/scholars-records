@@ -1,6 +1,6 @@
 import React, { useEffect } from 'react';
 import {
-  CalendarX, ClipboardCheck, FileText, FolderOpen, IdCard, LayoutDashboard, LogOut, Megaphone, Menu,
+  CalendarX, ClipboardCheck, FileText, FolderOpen, IdCard, LayoutDashboard, LogOut, Megaphone, Menu, Newspaper,
   ScrollText, Search, Settings, ShieldCheck, UserCog, Users, X,
 } from 'lucide-react';
 import { LedgerBackground } from './LedgerBackground.jsx';
@@ -13,6 +13,7 @@ const PAGE_ICONS = {
   overview: LayoutDashboard,
   record: IdCard,
   requests: FileText,
+  news: Newspaper,
   account: UserCog,
   'staff/access': ShieldCheck,
   'staff/requests': ClipboardCheck,
@@ -25,7 +26,7 @@ const PAGE_ICONS = {
   'admin/settings': Settings,
 };
 // Short labels for the phone tab bar, where space is tight.
-const SHORT_LABELS = { overview: 'Overview', record: 'Record', requests: 'Requests', account: 'Account', 'staff/requests': 'Accounts', 'staff/files': 'Files', 'staff/lookup': 'Lookup', 'staff/announcements': 'Notices', 'staff/closures': 'Closures', 'admin/staff': 'Staff', 'admin/audit': 'Audit', 'admin/settings': 'Settings', 'staff/access': 'Access' };
+const SHORT_LABELS = { overview: 'Overview', record: 'Record', requests: 'Requests', news: 'News', account: 'Account', 'staff/requests': 'Accounts', 'staff/files': 'Files', 'staff/lookup': 'Lookup', 'staff/announcements': 'Notices', 'staff/closures': 'Closures', 'admin/staff': 'Staff', 'admin/audit': 'Audit', 'admin/settings': 'Settings', 'staff/access': 'Access' };
 
 function PageIcon({ pageKey }) {
   const Icon = PAGE_ICONS[pageKey] || FileText;

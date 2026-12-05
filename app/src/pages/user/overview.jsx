@@ -4,31 +4,35 @@ import { api, post } from '../../lib/api.js';
 import { BadgeCheck, CalendarX, ChevronRight, FilePlus2, FileText, PenLine, Clock } from 'lucide-react';
 import { RECORD_STATUS_LABELS, ROLE_LABELS, USER_FILE_STATUS_LABELS, formatDate, formatDay, accountStatusLabel, officeHoursText, closureTimeText, statusTone, closureDates, monthMatrix, recordPromptContent } from '../../lib/format.js';
 import { openStatus } from '../../lib/office.js';
+import { KIND_ICONS } from '../../components/news.jsx';
+import { POST_KIND_LABELS, formatEventRange, formatPostDate } from '../../lib/format.js';
 import '../../dashboard.css';
 import { AccountSettings, CorrectionForm } from './account.jsx';
 import { RecordWizard, RecordPrompt, RecordPromptDialog, LockedFeatures } from './record.jsx';
 import { MyRequests, FileRequestForm, PickupReminders } from './requests.jsx';
 
-export function AnnouncementsFeed({ announcements }) {
-  const [expanded, setExpanded] = useState(false);
+/** Overview: the latest posts from the office, pinned first, with a way to the full News and events page. */
+export function AnnouncementsFeed({ announcements, timeZone }) {
   if (!announcements.length) return null;
-  const shown = expanded ? announcements : announcements.slice(0, 3);
   return (
-    <section className="card">
-      <h2>Announcements</h2>
-      <ul className="announcement-list">
-        {shown.map((item) => (
-          <li key={item.id} className={item.pinned ? 'pinned' : ''}>
-            <div className="announcement-head">
-              <strong>{item.title}</strong>
-              {item.pinned && <Pill tone="neutral">Pinned</Pill>}
-            </div>
-            <p className="announcement-body">{item.body}</p>
-            <small>{item.author} · {formatDate(item.publishedAt)}{item.edited ? ' · edited' : ''}</small>
-          </li>
-        ))}
+    <section className="dash-panel" aria-labelledby="office-posts-title">
+      <h2 id="office-posts-title">From the office</h2>
+      <ul className="office-posts">
+        {announcements.slice(0, 4).map((item) => {
+          const Icon = KIND_ICONS[item.kind] || KIND_ICONS.news;
+          return (
+            <li key={item.id}>
+              <span className="office-post-icon" aria-hidden="true"><Icon /></span>
+              <a href={`#/news/${item.id}`}>{item.title}</a>
+              <small>
+                {POST_KIND_LABELS[item.kind] || 'News'}{item.pinned ? ', pinned' : ''}.{' '}
+                {item.kind === 'event' && item.eventStartsAt ? formatEventRange(item.eventStartsAt, item.eventEndsAt, timeZone) : `Posted ${formatPostDate(item.publishedAt)}`}
+              </small>
+            </li>
+          );
+        })}
       </ul>
-      {announcements.length > 3 && <button type="button" className="link-button" onClick={() => setExpanded(!expanded)}>{expanded ? 'Show fewer' : `Show all ${announcements.length}`}</button>}
+      <a className="office-posts-more" href="#/news">All news and events{announcements.length > 4 ? ` (${announcements.length})` : ''}</a>
     </section>
   );
 }
@@ -198,9 +202,10 @@ export function UserArea({ user, page = 'overview', navigate, setMessage, showLo
   useEffect(() => { reload(); }, [reload]);
   useEffect(() => { api('/file-requests/meta').then(setMeta).catch(() => {}); }, []);
   const [announcements, setAnnouncements] = useState([]);
+  const [postsTimeZone, setPostsTimeZone] = useState('Asia/Manila');
   const [closureData, setClosureData] = useState(null);
   useEffect(() => {
-    api('/announcements').then((data) => setAnnouncements(data.announcements)).catch(() => {});
+    api('/announcements').then((data) => { setAnnouncements(data.announcements); setPostsTimeZone(data.timeZone); }).catch(() => {});
     api('/closure-days').then(setClosureData).catch(() => {});
   }, []);
 
@@ -282,7 +287,7 @@ export function UserArea({ user, page = 'overview', navigate, setMessage, showLo
         <OfficeToday data={closureData} />
       </div>
       {user.role === 'user' && !approved && <LockedFeatures approved={approved} onLockedClick={() => setDialogOpen(true)} onOpen={(key) => navigate(key === 'corrections' ? 'record' : 'requests')} />}
-      <AnnouncementsFeed announcements={announcements} />
+      <AnnouncementsFeed announcements={announcements} timeZone={postsTimeZone} />
       {closureData && <ClosureDaysCard data={closureData} pickupDates={state.fileRequests.filter((request) => request.status === 'ready_for_pickup').map((request) => request.pickupDate)} />}
     </>
   );

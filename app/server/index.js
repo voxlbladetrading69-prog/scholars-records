@@ -1924,27 +1924,109 @@ function scheduleFileRequestMaintenance() {
   setInterval(run, 60 * 60 * 1000);
 }
 
-/* ------------------------------------------------------------------ announcements (Final Draft, Section 11 G) */
+/* ------------------------------------------------------------------ announcements and alumni news (Final Draft, Section 11 G) */
+// A post is news, an event, an opportunity or an office notice. Staff choose whether it also shows on the public
+// site; otherwise only signed-in accounts see it. Posts never name Staff to Users or the public (Section 8.2).
 
-function announcementView(row, { forStaff = false } = {}) {
-  const view = { id: row.id, title: row.title, body: row.body, pinned: row.pinned, publishedAt: row.published_at, updatedAt: row.updated_at, edited: Boolean(row.published_at && row.updated_at > row.published_at) };
-  // Users see the office as the author; Staff names stay internal (Final Draft, Section 8.2).
-  if (!forStaff) return { ...view, author: 'Registrar / Alumni Office' };
-  return { ...view, status: row.status, createdAt: row.created_at, archivedAt: row.archived_at, author: row.author_name || 'Former staff', editor: row.editor_name || null };
+const ANNOUNCEMENT_KINDS = ['news', 'event', 'opportunity', 'office_notice'];
+const COVER_MAX_BYTES = 700 * 1024;
+const BODY_MAX = 20000;
+
+/** "2026-12-20T09:00" in the office time zone, for the Staff editor's date-time fields. */
+function localInputValue(date, timeZone) {
+  if (!date) return '';
+  const parts = Object.fromEntries(new Intl.DateTimeFormat('en-CA', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(new Date(date)).map((p) => [p.type, p.value]));
+  return `${parts.year}-${parts.month}-${parts.day}T${parts.hour}:${parts.minute}`;
 }
 
+function excerptOf(row) {
+  if (row.summary) return row.summary;
+  const flat = String(row.body || '').replace(/\s+/g, ' ').trim();
+  return flat.length > 220 ? `${flat.slice(0, 217).replace(/\s+\S*$/, '')}…` : flat;
+}
+
+function announcementView(row, { forStaff = false, full = false, timeZone = 'Asia/Manila' } = {}) {
+  const view = {
+    id: row.id, kind: row.kind || 'news', title: row.title, summary: row.summary || null, excerpt: excerptOf(row),
+    pinned: row.pinned, isPublic: Boolean(row.is_public), publishedAt: row.published_at, updatedAt: row.updated_at,
+    edited: Boolean(row.published_at && row.updated_at > row.published_at),
+    eventStartsAt: row.event_starts_at || null, eventEndsAt: row.event_ends_at || null, eventLocation: row.event_location || null,
+    linkUrl: row.link_url || null, linkLabel: row.link_label || null,
+    cover: row.cover_alt ? { url: `/announcements/${row.id}/cover?v=${new Date(row.cover_updated_at).getTime()}`, alt: row.cover_alt } : null
+  };
+  if (full || forStaff) view.body = row.body;
+  // Users and the public see the office as the author; Staff names stay internal.
+  if (!forStaff) return { ...view, author: 'Registrar / Alumni Office' };
+  return {
+    ...view, status: row.status, createdAt: row.created_at, archivedAt: row.archived_at, author: row.author_name || 'Former staff', editor: row.editor_name || null,
+    eventStartsLocal: localInputValue(row.event_starts_at, timeZone), eventEndsLocal: localInputValue(row.event_ends_at, timeZone)
+  };
+}
+
+const COVER_JOIN = 'left join public.announcement_covers cv on cv.announcement_id = a.id';
+const POST_SELECT = `select a.*, cv.alt_text as cover_alt, cv.updated_at as cover_updated_at from public.announcements a ${COVER_JOIN}`;
 const ANNOUNCEMENT_SELECT = `
-  select a.*, case when cu.account_status = 'deactivated' then null else ${STAFF_NAME_SQL('c')} end as author_name,
+  select a.*, cv.alt_text as cover_alt, cv.updated_at as cover_updated_at,
+         case when cu.account_status = 'deactivated' then null else ${STAFF_NAME_SQL('c')} end as author_name,
          case when eu.account_status = 'deactivated' then 'Former staff' else ${STAFF_NAME_SQL('e')} end as editor_name
-  from public.announcements a
+  from public.announcements a ${COVER_JOIN}
   left join public.users cu on cu.id = a.created_by left join public.user_profiles cp on cp.user_id = a.created_by
   left join public.users eu on eu.id = a.updated_by left join public.user_profiles ep on ep.user_id = a.updated_by`;
+const FEED_ORDER = 'order by a.pinned desc, a.published_at desc';
+const kindFilter = (value) => (ANNOUNCEMENT_KINDS.includes(value) ? value : null);
 
-// Any active, signed-in account can read published announcements, whatever its record status.
-app.get('/api/announcements', requireDb, requireAuth, async (_req, res, next) => {
+// Public, read-only: posts Staff marked for the public site. No login needed.
+app.get('/api/public/announcements', requireDb, async (req, res, next) => {
   try {
-    const result = await pool.query("select * from public.announcements where status = 'published' order by pinned desc, published_at desc limit 50");
-    res.json({ announcements: result.rows.map((row) => announcementView(row)) });
+    const kind = kindFilter(req.query.kind);
+    const result = await pool.query(`${POST_SELECT} where a.status = 'published' and a.is_public and ($1::text is null or a.kind = $1) ${FEED_ORDER} limit 30`, [kind]);
+    res.json({ timeZone: (await getSettings()).time_zone, announcements: result.rows.map((row) => announcementView(row)) });
+  } catch (error) { next(error); }
+});
+
+app.get('/api/public/announcements/:id', requireDb, async (req, res, next) => {
+  try {
+    const result = await pool.query(`${POST_SELECT} where a.id = $1 and a.status = 'published' and a.is_public`, [req.params.id]);
+    if (!result.rowCount) throw new HttpError(404, 'This post is not available.');
+    res.json({ timeZone: (await getSettings()).time_zone, announcement: announcementView(result.rows[0], { full: true }) });
+  } catch (error) { next(error); }
+});
+
+// Any active, signed-in account can read every published post, public or not, whatever its record status.
+app.get('/api/announcements', requireDb, requireAuth, async (req, res, next) => {
+  try {
+    const kind = kindFilter(req.query.kind);
+    const result = await pool.query(`${POST_SELECT} where a.status = 'published' and ($1::text is null or a.kind = $1) ${FEED_ORDER} limit 50`, [kind]);
+    res.json({ timeZone: (await getSettings()).time_zone, announcements: result.rows.map((row) => announcementView(row)) });
+  } catch (error) { next(error); }
+});
+
+app.get('/api/announcements/:id', requireDb, requireAuth, async (req, res, next) => {
+  try {
+    const result = await pool.query(`${POST_SELECT} where a.id = $1 and a.status = 'published'`, [req.params.id]);
+    if (!result.rowCount) throw new HttpError(404, 'This post is not available.');
+    res.json({ timeZone: (await getSettings()).time_zone, announcement: announcementView(result.rows[0], { full: true }) });
+  } catch (error) { next(error); }
+});
+
+// Cover photo. Public posts' covers are public; other covers need a signed-in account, and Staff with the
+// announcements permission can see covers of drafts while they edit.
+app.get('/api/announcements/:id/cover', requireDb, async (req, res, next) => {
+  try {
+    const result = await pool.query('select a.status, a.is_public, cv.content_type, cv.bytes from public.announcement_covers cv join public.announcements a on a.id = cv.announcement_id where cv.announcement_id = $1', [req.params.id]);
+    if (!result.rowCount) return res.status(404).json({ error: 'Not found' });
+    const cover = result.rows[0];
+    const isPublic = cover.status === 'published' && cover.is_public;
+    if (!isPublic) {
+      const user = await currentUser(req);
+      const staffView = user && (user.role === 'super_admin' || (user.role === 'staff' && user.announcements)) && user.mfa_verified_at;
+      if (!user || (cover.status !== 'published' && !staffView)) return res.status(404).json({ error: 'Not found' });
+    }
+    res.setHeader('Content-Type', cover.content_type);
+    res.setHeader('Cache-Control', isPublic ? 'public, max-age=86400' : 'private, max-age=300');
+    res.setHeader('Content-Security-Policy', "default-src 'none'");
+    res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+    res.send(cover.bytes);
   } catch (error) { next(error); }
 });
 
@@ -1953,55 +2035,139 @@ const staffAnnouncements = [requireDb, requireAuth, requirePermission('announcem
 app.get('/api/staff/announcements', ...staffAnnouncements, async (req, res, next) => {
   const view = ['draft', 'published', 'archived'].includes(req.query.view) ? req.query.view : 'published';
   try {
+    const timeZone = (await getSettings()).time_zone;
     const result = await pool.query(`${ANNOUNCEMENT_SELECT} where a.status = $1 order by a.pinned desc, coalesce(a.published_at, a.updated_at) desc limit 200`, [view]);
-    res.json({ view, announcements: result.rows.map((row) => announcementView(row, { forStaff: true })) });
+    res.json({ view, timeZone, announcements: result.rows.map((row) => announcementView(row, { forStaff: true, timeZone })) });
   } catch (error) { next(error); }
 });
+
+const LOCAL_DATETIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/;
 
 function announcementInput(body = {}) {
   const title = cleanText(body.title, 150);
   const text = String(body.body ?? '').trim();
   if (!title) throw new HttpError(400, 'A title is required.');
-  if (!text) throw new HttpError(400, 'The announcement text is required.');
-  if (text.length > 5000) throw new HttpError(400, 'The announcement is too long (5,000 characters at most).');
-  return { title, body: text };
+  if (!text) throw new HttpError(400, 'The post text is required.');
+  if (text.length > BODY_MAX) throw new HttpError(400, 'The post is too long (20,000 characters at most).');
+  const kind = body.kind === undefined ? 'news' : kindFilter(body.kind);
+  if (!kind) throw new HttpError(400, 'Choose a post type.');
+  const summary = cleanText(body.summary, 300);
+  let eventStarts = null; let eventEnds = null; let eventLocation = null;
+  if (kind === 'event') {
+    eventStarts = String(body.eventStarts || '').trim();
+    eventEnds = String(body.eventEnds || '').trim() || null;
+    if (!LOCAL_DATETIME.test(eventStarts)) throw new HttpError(400, 'Enter when the event starts.');
+    if (eventEnds && !LOCAL_DATETIME.test(eventEnds)) throw new HttpError(400, 'The end time is not valid.');
+    if (eventEnds && eventEnds < eventStarts) throw new HttpError(400, 'The event cannot end before it starts.');
+    eventLocation = cleanText(body.eventLocation, 200);
+  }
+  let linkUrl = String(body.linkUrl || '').trim() || null;
+  if (linkUrl) {
+    let parsed;
+    try { parsed = new URL(linkUrl); } catch { throw new HttpError(400, 'The link must be a full web address, starting with https://'); }
+    if (!['http:', 'https:'].includes(parsed.protocol) || linkUrl.length > 500) throw new HttpError(400, 'The link must be a full web address, starting with https://');
+    linkUrl = parsed.href;
+  }
+  const linkLabel = linkUrl ? cleanText(body.linkLabel, 60) : null;
+  return { title, body: text, kind, summary, isPublic: body.isPublic === true, eventStarts, eventEnds, eventLocation, linkUrl, linkLabel };
 }
+
+// Event times arrive as the office's local time and are stored as timestamps in that time zone.
+const POST_FIELDS = `kind = $3, summary = $4, is_public = $5,
+  event_starts_at = ($6::timestamp at time zone $11), event_ends_at = ($7::timestamp at time zone $11), event_location = $8, link_url = $9, link_label = $10`;
+const postParams = (input, timeZone) => [input.kind, input.summary, input.isPublic, input.eventStarts, input.eventEnds, input.eventLocation, input.linkUrl, input.linkLabel, timeZone];
 
 app.post('/api/staff/announcements', ...staffAnnouncements, async (req, res, next) => {
   try {
     const input = announcementInput(req.body);
     const publish = req.body?.publish === true;
+    const timeZone = (await getSettings()).time_zone;
     const row = await withTransaction(async (client) => {
-      const created = (await client.query(`insert into public.announcements (title, body, status, pinned, created_by, updated_by, published_at) values ($1,$2,$3,$4,$5,$5,$6) returning *`,
+      const created = (await client.query(`insert into public.announcements (title, body, status, pinned, created_by, updated_by, published_at) values ($1,$2,$3,$4,$5,$5,$6) returning id`,
         [input.title, input.body, publish ? 'published' : 'draft', req.body?.pinned === true, req.user.id, publish ? new Date() : null])).rows[0];
-      await audit(client, { actorUserId: req.user.id, action: publish ? 'announcement_published' : 'announcement_drafted', targetType: 'announcement', targetId: created.id, metadata: { title: input.title } });
-      return created;
+      await client.query(`update public.announcements set ${POST_FIELDS} where id = $1 and $2::text is not null`, [created.id, 'new', ...postParams(input, timeZone)]);
+      await audit(client, { actorUserId: req.user.id, action: publish ? 'announcement_published' : 'announcement_drafted', targetType: 'announcement', targetId: created.id, metadata: { title: input.title, kind: input.kind, public: input.isPublic } });
+      return (await client.query(`${ANNOUNCEMENT_SELECT} where a.id = $1`, [created.id])).rows[0];
     });
-    res.status(201).json({ message: publish ? 'Announcement published.' : 'Draft saved.', announcement: announcementView(row, { forStaff: true }) });
+    res.status(201).json({ message: publish ? 'Post published.' : 'Draft saved.', announcement: announcementView(row, { forStaff: true, timeZone }) });
   } catch (error) { next(error); }
 });
 
 app.put('/api/staff/announcements/:id', ...staffAnnouncements, async (req, res, next) => {
   try {
     const input = announcementInput(req.body);
+    const timeZone = (await getSettings()).time_zone;
     await withTransaction(async (client) => {
       const found = await client.query('select status from public.announcements where id = $1 for update', [req.params.id]);
-      if (!found.rowCount) throw new HttpError(404, 'Announcement not found.');
-      if (found.rows[0].status === 'archived') throw new HttpError(409, 'Archived announcements cannot be edited.');
-      await client.query('update public.announcements set title = $2, body = $3, updated_by = $4, updated_at = now() where id = $1', [req.params.id, input.title, input.body, req.user.id]);
-      await audit(client, { actorUserId: req.user.id, action: 'announcement_edited', targetType: 'announcement', targetId: req.params.id, metadata: { status: found.rows[0].status } });
+      if (!found.rowCount) throw new HttpError(404, 'Post not found.');
+      if (found.rows[0].status === 'archived') throw new HttpError(409, 'Archived posts cannot be edited.');
+      await client.query(`update public.announcements set title = $12, body = $2, ${POST_FIELDS}, updated_by = $13, updated_at = now() where id = $1`,
+        [req.params.id, input.body, ...postParams(input, timeZone), input.title, req.user.id]);
+      await audit(client, { actorUserId: req.user.id, action: 'announcement_edited', targetType: 'announcement', targetId: req.params.id, metadata: { status: found.rows[0].status, kind: input.kind, public: input.isPublic } });
     });
-    res.json({ message: 'Announcement saved.' });
+    res.json({ message: 'Post saved.' });
+  } catch (error) { next(error); }
+});
+
+/** The file's own first bytes decide its type; the name or the browser's claim does not. */
+function imageTypeOf(buffer) {
+  if (buffer.length > 3 && buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff) return 'image/jpeg';
+  if (buffer.length > 8 && buffer.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) return 'image/png';
+  if (buffer.length > 12 && buffer.toString('ascii', 0, 4) === 'RIFF' && buffer.toString('ascii', 8, 12) === 'WEBP') return 'image/webp';
+  return null;
+}
+
+// Cover photo: sent as base64 JSON after the browser has resized it (at most 700 KB).
+app.put('/api/staff/announcements/:id/cover', ...staffAnnouncements, async (req, res, next) => {
+  try {
+    const alt = cleanText(req.body?.alt, 200);
+    if (!alt) throw new HttpError(400, 'Describe the photo for people who cannot see it.');
+    let bytes = null;
+    if (req.body?.data !== undefined) {
+      bytes = Buffer.from(String(req.body.data), 'base64');
+      if (!bytes.length) throw new HttpError(400, 'Choose a photo.');
+      if (bytes.length > COVER_MAX_BYTES) throw new HttpError(413, 'The photo is too large. Choose a smaller one.');
+    }
+    const contentType = bytes ? imageTypeOf(bytes) : null;
+    if (bytes && !contentType) throw new HttpError(400, 'Use a JPEG, PNG or WebP photo.');
+    await withTransaction(async (client) => {
+      const found = await client.query('select status from public.announcements where id = $1 for update', [req.params.id]);
+      if (!found.rowCount) throw new HttpError(404, 'Post not found.');
+      if (found.rows[0].status === 'archived') throw new HttpError(409, 'Archived posts cannot be edited.');
+      if (bytes) {
+        await client.query(`insert into public.announcement_covers (announcement_id, content_type, bytes, alt_text, uploaded_by) values ($1,$2,$3,$4,$5)
+          on conflict (announcement_id) do update set content_type = excluded.content_type, bytes = excluded.bytes, alt_text = excluded.alt_text, uploaded_by = excluded.uploaded_by, updated_at = now()`,
+          [req.params.id, contentType, bytes, alt, req.user.id]);
+      } else {
+        const updated = await client.query('update public.announcement_covers set alt_text = $2 where announcement_id = $1', [req.params.id, alt]);
+        if (!updated.rowCount) throw new HttpError(400, 'Choose a photo.');
+      }
+      await audit(client, { actorUserId: req.user.id, action: bytes ? 'announcement_cover_set' : 'announcement_cover_described', targetType: 'announcement', targetId: req.params.id, metadata: bytes ? { byteSize: bytes.length, contentType } : {} });
+    });
+    res.json({ message: bytes ? 'Cover photo saved.' : 'Photo description saved.' });
+  } catch (error) { next(error); }
+});
+
+app.delete('/api/staff/announcements/:id/cover', ...staffAnnouncements, async (req, res, next) => {
+  try {
+    await withTransaction(async (client) => {
+      const found = await client.query('select status from public.announcements where id = $1 for update', [req.params.id]);
+      if (!found.rowCount) throw new HttpError(404, 'Post not found.');
+      if (found.rows[0].status === 'archived') throw new HttpError(409, 'Archived posts cannot be edited.');
+      const removed = await client.query('delete from public.announcement_covers where announcement_id = $1', [req.params.id]);
+      if (removed.rowCount) await audit(client, { actorUserId: req.user.id, action: 'announcement_cover_removed', targetType: 'announcement', targetId: req.params.id });
+    });
+    res.json({ message: 'Cover photo removed.' });
   } catch (error) { next(error); }
 });
 
 // publish / unpublish (back to draft) / archive / pin / unpin
 const ANNOUNCEMENT_ACTIONS = {
-  publish: { from: ['draft'], sql: "status = 'published', published_at = now()", done: 'published', message: 'Announcement published.' },
-  unpublish: { from: ['published'], sql: "status = 'draft', pinned = false", done: 'unpublished', message: 'Announcement unpublished. It is a draft again.' },
-  archive: { from: ['draft', 'published'], sql: "status = 'archived', pinned = false, archived_at = now()", done: 'archived', message: 'Announcement archived.' },
-  pin: { from: ['published'], sql: 'pinned = true', done: 'pinned', message: 'Announcement pinned to the top.' },
-  unpin: { from: ['published'], sql: 'pinned = false', done: 'unpinned', message: 'Announcement unpinned.' }
+  publish: { from: ['draft'], sql: "status = 'published', published_at = now()", done: 'published', message: 'Post published.' },
+  unpublish: { from: ['published'], sql: "status = 'draft', pinned = false", done: 'unpublished', message: 'Post unpublished. It is a draft again.' },
+  archive: { from: ['draft', 'published'], sql: "status = 'archived', pinned = false, archived_at = now()", done: 'archived', message: 'Post archived.' },
+  pin: { from: ['published'], sql: 'pinned = true', done: 'pinned', message: 'Post pinned to the top.' },
+  unpin: { from: ['published'], sql: 'pinned = false', done: 'unpinned', message: 'Post unpinned.' }
 };
 
 app.post('/api/staff/announcements/:id/:action', ...staffAnnouncements, async (req, res, next) => {
@@ -2010,8 +2176,8 @@ app.post('/api/staff/announcements/:id/:action', ...staffAnnouncements, async (r
   try {
     await withTransaction(async (client) => {
       const found = await client.query('select status from public.announcements where id = $1 for update', [req.params.id]);
-      if (!found.rowCount) throw new HttpError(404, 'Announcement not found.');
-      if (!action.from.includes(found.rows[0].status)) throw new HttpError(409, `This announcement cannot be ${action.done} while it is ${found.rows[0].status}.`);
+      if (!found.rowCount) throw new HttpError(404, 'Post not found.');
+      if (!action.from.includes(found.rows[0].status)) throw new HttpError(409, `This post cannot be ${action.done} while it is ${found.rows[0].status}.`);
       // Pin and unpin are display order only; they do not count as an edit.
       const touch = ['pin', 'unpin'].includes(req.params.action) ? '' : ', updated_by = $2, updated_at = now()';
       await client.query(`update public.announcements set ${action.sql}${touch} where id = $1`, touch ? [req.params.id, req.user.id] : [req.params.id]);

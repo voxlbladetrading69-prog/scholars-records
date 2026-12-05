@@ -8,6 +8,7 @@ import { Landing } from './pages/landing.jsx';
 import { AppShell } from './components/AppShell.jsx';
 import { StaffPage } from './pages/staff/index.jsx';
 import { UserArea } from './pages/user/overview.jsx';
+import { PublicNewsPage, SignedInNewsPage } from './pages/news.jsx';
 
 export function AppHeader({ user, onLogout, menuOpen, onToggleMenu, emailMode }) {
   return (
@@ -90,7 +91,9 @@ export function App() {
 
   const groups = user ? navGroupsFor(user) : [];
   const pages = groups.flatMap((group) => group.pages);
-  const current = pages.find((item) => item.key === route) || pages[0];
+  // "news/<id>" opens one post inside the News and events page.
+  const routeKey = route.startsWith('news/') ? 'news' : route;
+  const current = pages.find((item) => item.key === routeKey) || pages[0];
 
   // On every page change: close the phone menu, go to the top, and move focus to the page title.
   useEffect(() => {
@@ -137,7 +140,9 @@ export function App() {
       <>
         {authMode
           ? <main id="main"><AuthPage mode={authMode} onAuth={onAuth} setMessage={setMessage} navigate={navigate} /></main>
-          : <Landing navigate={navigate} />}
+          : route === 'news' || route.startsWith('news/')
+            ? <PublicNewsPage route={route} navigate={navigate} />
+            : <Landing navigate={navigate} />}
         {toast}
       </>
     );
@@ -162,7 +167,9 @@ export function App() {
           <h1 id="page-title" tabIndex={-1}>{title}</h1>
           {(isUserPage || current.key === 'staff/access') && current.subtitle ? <p className="subtitle">{current.subtitle}</p> : null}
         </div>
-        {isUserPage
+        {current.key === 'news'
+          ? <SignedInNewsPage route={route} />
+          : isUserPage
           ? <UserArea user={user} page={current.key} navigate={navigate} setMessage={setMessage} showLoginPrompt={justLoggedIn} onLoginPromptShown={() => setJustLoggedIn(false)} />
           : <div className="staff-page"><StaffPage page={current.key} user={user} setUser={setUser} setMessage={setMessage} /></div>}
       </AppShell>

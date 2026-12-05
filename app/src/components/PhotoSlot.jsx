@@ -5,13 +5,14 @@ import { ImageIcon } from 'lucide-react';
  * Photos used on the public pages. Until a real photo is added, a labelled placeholder shows
  * which shot belongs there (see "UI Redesign Brief.md", section 6).
  * To add one: put the processed file in app/public/photos/ and set its src below.
+ * Photos from the university's Facebook page are used with permission; their watermark is kept.
  */
 export const PHOTOS = {
-  hero: { src: null, alt: 'Campus walkway in daylight', label: 'Hero photo', hint: 'Campus building or walkway, daylight · landscape 2400 × 1600' },
-  auth: { src: null, alt: 'Campus scene', label: 'Sign-in side photo', hint: 'Campus scene · portrait 1200 × 1600' },
+  hero: { src: '/photos/hero.webp', alt: 'A campus building with a Welcome Home banner across its front', label: 'Hero photo', hint: 'Campus building or walkway, daylight · landscape 2400 × 1600' },
+  auth: { src: '/photos/auth.webp', alt: 'A campus building at night', label: 'Sign-in side photo', hint: 'Campus scene · portrait 1200 × 1600' },
   office: { src: null, alt: 'The office service counter', label: 'Office photo', hint: 'Office counter or service window · 1600 × 1200' },
   documents: { src: null, alt: 'Envelope, folder and a blank certificate on a desk', label: 'Documents photo', hint: 'Blank certificate, envelope, stamp · 1600 × 1200' },
-  graduation: { src: null, alt: 'Graduates tossing their caps', label: 'Graduation photo', hint: 'Caps in the air, from behind · 2400 × 1200' },
+  graduation: { src: '/photos/graduation.webp', alt: 'Graduates in maroon gowns and caps, seen from behind', label: 'Graduation photo', hint: 'Caps in the air, from behind · 2400 × 1200' },
 };
 
 export function PhotoSlot({ name, className = '', children }) {

@@ -99,6 +99,7 @@ Run these in Supabase SQL Editor, in order:
 11. `app/db/migrations/011_super_admin_lock_confidentiality.sql` — executed December 5 on the live database. `staff_assignments.confidentiality_acknowledged_at`, a unique index allowing only one Super Admin, and the `protect_super_admin` trigger that refuses demoting, suspending, deactivating or deleting the Super Admin (even through direct SQL).
 12. `app/db/migrations/012_hours_closures_fees.sql` — executed December 5 on the live database. Office hours per weekday with breaks (set to the Registrar's published hours), `office_closure_days.kind` for partial-day closures, file request fee and payment-proof columns, `estimated_ready_date`, and the settings `processing_days`, `file_request_fees`, `payment_instructions`, `payment_url`.
 13. `app/db/migrations/013_staff_mfa_email.sql` — executed December 5 on the live database. MFA columns on `auth_sessions`: `mfa_verified_at`, `mfa_code_hash`, `mfa_code_expires_at`, `mfa_attempts`, `mfa_sent_at`.
+14. `app/db/migrations/014_announcement_posts.sql` — executed December 6 on the live database (and on the local test database). Checked afterwards: the public feed `/api/public/announcements` answers on the live database. Adds `kind`, `summary`, `is_public`, event start/end/place and link columns to `announcements`, raises the text limit to 20,000 characters, and adds the `announcement_covers` table (cover photos as bytes, at most 1 MB).
 
 **December 4: the database was reset for production.** The development data (all synthetic) was erased with `app/db/reset-database.sql`, the bucket was emptied, and `app/scripts/setup-database.mjs` rebuilt it from migrations 001–010. This Supabase project is now the live database: do not run the automated tests against it. (The demo seed was run on it on December 5 for the demo; see "Live demo data".) A separate free project is needed for further development and testing. The first audit entry is a `reset_check` row from the post-reset check that the audit log refuses deletes.
 
@@ -307,7 +308,41 @@ Plan revised to use the design skills at every step (`UI Redesign Brief.md`, sec
   - Signed in as Rhea, Felix, Nina and the Super Admin, in both looks at 1024 to 1366px and at 375px.
   - The drawer: focus moves in, Escape closes it, and focus returns to the row.
   - axe-core shows 0 violations on every Staff and Super Admin page. On phones the check covered the queues and Record Lookup with results.
+- **Photos (added December 6):**
+  - The user was told the photos on the university's Facebook page may be used.
+  - Three photos are in `app/public/photos/` as WebP files of about 80 to 220 KB: `hero` (a solar rooftop), `graduation` (caps and gowns from behind) and `auth` (the building at night, with the bus and the school name on its side trimmed off).
+  - The hero and graduation photos keep the university's watermark, so the "no school branding in photos" rule from the brief no longer holds for them. The landing footer says "Photos: CIT University, used with permission."
+  - No photo fits the office slot (a counter or service window), so it keeps its placeholder. The raw files stay in `/photos/`, which git ignores.
+  - axe-core shows 0 violations on the landing, log in and create account pages, in both looks, at 375px and 1024px.
 - **Local only:** the Super Admin account (`it-admin@example.test`) and the extra seed data (account and file requests, announcements, closures) exist only in the local test database. They were made with synthetic people through the API.
+
+## Alumni news and events: Announcements extended (December 6)
+
+**Show this in the demo.** The existing Announcements feature (Final Draft, Section 11 G) now covers alumni news, events, opportunities and office notices. The user asked for it on December 6 and chose: extend Announcements (not a separate feature), allow posts on the public site, blog-style posts with a cover photo, and no notifications.
+
+- **Post types:** News, Event, Opportunity and Office notice (for example, disruptions announced ahead of time). Events have a start, an optional end and a place, entered in the office's time zone. Any post can have an optional summary, a link with its own button text, and a cover photo with required alt text.
+- **Who sees what:** signed-in accounts see every published post. A "Show on the public site" box (ticked by default for new posts) also shows a post to anyone, without logging in. Posts from before this change stay signed-in only. The author always shows as the Registrar / Alumni Office, never a Staff name.
+- **Where posts appear:**
+  - The public **News and events** page (`#/news`, and `#/news/<id>` for one post), with type filters.
+  - A **"Latest from the office"** section on the landing page (the 3 newest public posts, pinned first; hidden when there are none) and a "News" link in the landing nav.
+  - A new **News and events** item in the signed-in menu. Phones show it in the bottom tab bar, and Account moves into the menu.
+  - **"From the office"** on the Overview (4 latest, linking to the full page). This replaces the old full-text announcement list.
+- **Staff editor (Announcements page):** type cards, title, summary, text (blank lines make paragraphs, "- " lines make lists, web addresses become links; no HTML), event details, link, and cover photo with a preview, replace and remove. Photos are resized in the browser (at most 1600px, WebP, 700 KB or less), which also strips their metadata. The list shows a thumbnail, the type, and whether the post is Public or for logged-in users, with a "See it as users do" link.
+- **Server:**
+  - New public routes `GET /api/public/announcements` and `/api/public/announcements/:id`, which return public posts only.
+  - New signed-in route `GET /api/announcements/:id`.
+  - `GET /api/announcements/:id/cover`: public posts' covers are cached publicly. Other covers need a logged-in account, and drafts need Staff with the announcements permission.
+  - `PUT` and `DELETE /api/staff/announcements/:id/cover`. The server checks the image's first bytes (JPEG, PNG or WebP only).
+  - Links must be http(s). Each cover change is in the audit log.
+- **Demo seed:** `scripts/seed-demo.mjs` now posts an event (pinned), news with a cover photo, two opportunities (one for logged-in users only), office notices and a draft event. The local test database has the same posts, plus covers from the user's photos.
+- **Checked on the local test database:**
+  - API: validation, public versus signed-in posts, a private post returning 404 publicly, covers, and covers going away when a post is archived.
+  - The editor end to end, including a cover upload and editing a post.
+  - As Maria: the Overview and the members-only post.
+  - Signed out: the landing section and the public page.
+  - Both looks, at 375px and 1024px. axe-core shows 0 violations on the News page, an article, the landing page, the Overview and Staff Announcements with the editor open.
+- **Live demo posts (December 6):** after migration 014 was run, the demo posts were added to the live database through the API as Nina: the homecoming event (pinned, with a cover), news with a cover, study abroad with a cover, and a members-only job post. The two existing notices became public office notices. Nothing was deleted. The live Vercel site shows them in the new layout only after this code is pushed and deployed.
+- **Photos:** the user is fine with school branding in the photos (December 6). The hero is now the "Welcome Home" building (`photos/next images/h.jpg`). No photo of the office counter yet, so the office photo slot keeps its placeholder.
 
 ## Deferred (decided December 4; do before handling real alumni data at scale)
 

@@ -50,7 +50,8 @@ function jumpTo(event, id) {
   section.querySelector('h2')?.focus({ preventScroll: true });
 }
 
-function LandingNav({ navigate }) {
+/** The floating top bar of the public pages. On the News page the section links give way to Home. */
+export function LandingNav({ navigate, page = 'landing' }) {
   const [scrolled, setScrolled] = useState(false);
   useEffect(() => {
     const onScroll = () => setScrolled(window.scrollY > 12);
@@ -64,10 +65,11 @@ function LandingNav({ navigate }) {
         <span className="wordmark-mark" aria-hidden="true">SR</span>
         <span>Scholars Records</span>
       </a>
-      <nav className="landing-links" aria-label="On this page">
-        {SECTION_LINKS.map((link) => (
-          <a key={link.id} href={`#${link.id}`} onClick={(event) => jumpTo(event, link.id)}>{link.label}</a>
-        ))}
+      <nav className="landing-links" aria-label={page === 'landing' ? 'On this page' : 'Main'}>
+        {page === 'landing'
+          ? SECTION_LINKS.map((link) => <a key={link.id} href={`#${link.id}`} onClick={(event) => jumpTo(event, link.id)}>{link.label}</a>)
+          : <a href="/">Home</a>}
+        <a href="#/news" aria-current={page === 'news' ? 'page' : undefined}>News</a>
       </nav>
       <div className="landing-nav-actions">
         <ThemeSwitch compact />
@@ -188,10 +190,17 @@ export function Landing({ navigate }) {
         <LandingSections navigate={navigate} />
       </main>
 
-      <footer className="landing-footer">
-        <p>No public alumni directory. Your record is visible only to you and authorized Staff.</p>
-        <p><a href="/privacy">Privacy notice and terms of use</a></p>
-      </footer>
+      <LandingFooter />
     </div>
+  );
+}
+
+export function LandingFooter() {
+  return (
+    <footer className="landing-footer">
+      <p>No public alumni directory. Your record is visible only to you and authorized Staff.</p>
+      <p><a href="/privacy">Privacy notice and terms of use</a></p>
+      <p className="photo-credit">Photos: CIT University, used with permission.</p>
+    </footer>
   );
 }

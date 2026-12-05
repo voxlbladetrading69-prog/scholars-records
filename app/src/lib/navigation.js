@@ -16,6 +16,7 @@ export const USER_PAGES = [
   { key: 'overview', label: 'Overview' },
   { key: 'record', label: 'My record', subtitle: 'The details Staff use to verify you.' },
   { key: 'requests', label: 'My requests', subtitle: 'Follow each request from start to pickup, or ask for a new document.' },
+  { key: 'news', label: 'News and events', subtitle: 'News, events and opportunities for alumni, and notices from the office.' },
   { key: 'account', label: 'Account', subtitle: 'Your sign-in details, and a copy or deletion of your data.' }
 ];
 
@@ -23,7 +24,7 @@ export const STAFF_PAGES = [
   { key: 'staff/requests', label: 'Account Requests', permission: 'accountRequests', subtitle: 'Verification, correction, deletion and data-copy requests waiting for a decision.' },
   { key: 'staff/files', label: 'File Requests', permission: 'fileRequests', subtitle: 'Claim requests oldest first and prepare them for pickup.' },
   { key: 'staff/lookup', label: 'Record Lookup', permission: 'recordLookup', subtitle: 'Find a record by name or student / alumni ID.' },
-  { key: 'staff/announcements', label: 'Announcements', permission: 'announcements', subtitle: 'Notices every user sees on their overview.' },
+  { key: 'staff/announcements', label: 'Announcements', permission: 'announcements', subtitle: 'News, events, opportunities and office notices for alumni. Choose which ones the public can read too.' },
   { key: 'staff/closures', label: 'Closure Days', permission: 'closureDays', subtitle: 'Days the office is closed or has reduced hours.' }
 ];
 

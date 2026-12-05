@@ -329,3 +329,36 @@ export function auditSummary(entry) {
 
 // Must match PRIVACY_NOTICE_VERSION on the server, which stores it with each consent.
 export const PRIVACY_NOTICE_VERSION = '2026-12-05-draft';
+
+/* ---- News and announcements ---- */
+
+export const POST_KINDS = [
+  { key: 'news', label: 'News', plural: 'News' },
+  { key: 'event', label: 'Event', plural: 'Events' },
+  { key: 'opportunity', label: 'Opportunity', plural: 'Opportunities' },
+  { key: 'office_notice', label: 'Office notice', plural: 'Office notices' },
+];
+export const POST_KIND_LABELS = Object.fromEntries(POST_KINDS.map((kind) => [kind.key, kind.label]));
+
+/** "Sat, Dec 20, 2026, 9:00 AM – 12:00 PM", in the office's time zone. */
+export function formatEventRange(start, end, timeZone = 'Asia/Manila') {
+  if (!start) return '';
+  const day = { timeZone, weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' };
+  const time = { timeZone, hour: 'numeric', minute: '2-digit' };
+  const fmt = (value, options) => new Date(value).toLocaleString('en-US', options);
+  const startText = `${fmt(start, day)}, ${fmt(start, time)}`;
+  if (!end) return startText;
+  const sameDay = fmt(start, day) === fmt(end, day);
+  return sameDay ? `${startText} – ${fmt(end, time)}` : `${startText} – ${fmt(end, day)}, ${fmt(end, time)}`;
+}
+
+/** The parts of an event date for a calendar tile, in the office's time zone. */
+export function eventTile(start, timeZone = 'Asia/Manila') {
+  const date = new Date(start);
+  return { month: date.toLocaleString('en-US', { timeZone, month: 'short' }), day: date.toLocaleString('en-US', { timeZone, day: 'numeric' }) };
+}
+
+export function formatPostDate(value) {
+  if (!value) return '';
+  return new Date(value).toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric' });
+}

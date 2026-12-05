@@ -6,7 +6,7 @@ BEGIN;
 DROP TABLE IF EXISTS
   public.account_request_notes, public.account_request_events, public.correction_details, public.data_exports,
   public.supporting_documents, public.account_requests, public.file_request_events, public.file_requests,
-  public.announcements, public.office_closure_days, public.app_settings, public.audit_personal_details,
+  public.announcement_covers, public.announcements, public.office_closure_days, public.app_settings, public.audit_personal_details,
   public.audit_logs, public.auth_sessions, public.email_action_tokens, public.consent_records,
   public.staff_assignments, public.user_records, public.user_profiles, public.users
   CASCADE;

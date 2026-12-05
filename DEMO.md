@@ -6,10 +6,11 @@ The live site holds **synthetic demo data only** (made by `app/scripts/seed-demo
 
 ## Before the demo (once)
 
-1. **Log in as the Super Admin.** After the password you'll be asked for a 6-digit code. It arrives in your Gmail. If it lands in spam, mark it "Not spam" so later codes reach your inbox.
-2. **Log in once as Rhea** (below) to check that a demo Staff code reaches you too.
-3. **Optional: set the fees** in System Settings (Transcript of Records, Certificate of Graduation). If you leave them empty, each new file request waits for Staff to set its fee, which you can also show.
-4. **Use separate browser windows** (or one normal and one private window) to be logged in as two roles at once, such as a User and Staff.
+1. **Check the demo posts exist** on the public News page (`/#/news`). Migration 014 is already run on the live database (December 6). If you reset and re-seed, the seed creates the posts again.
+2. **Log in as the Super Admin.** After the password you'll be asked for a 6-digit code. It arrives in your Gmail. If it lands in spam, mark it "Not spam" so later codes reach your inbox.
+3. **Log in once as Rhea** (below) to check that a demo Staff code reaches you too.
+4. **Optional: set the fees** in System Settings (Transcript of Records, Certificate of Graduation). If you leave them empty, each new file request waits for Staff to set its fee, which you can also show.
+5. **Use separate browser windows** (or one normal and one private window) to be logged in as two roles at once, such as a User and Staff.
 
 ## Accounts
 
@@ -45,9 +46,9 @@ Users with fake emails can't use "Forgot password" (the email can't be delivered
 1. **Landing and sign-up.** Show the landing page and the privacy notice. To sign up live, use another `+demo-` alias of your Gmail (such as `yourname+demo-guest@gmail.com`). The verification email arrives in your inbox, and the reset step removes the account later.
 2. **Record wizard (Liza).** Continue the draft, show autosave and the progress meter, choose a verification method and submit.
 3. **Staff review (Rhea).** Enter the emailed code. In Account Requests, open Jose: re-enter the password to view his document, add a note. Approve Liza's new request. Show "first decision wins" and that Staff never see their own requests.
-4. **Requester view (Maria).** Overview and announcements, My requests with the timeline, the Pickup Date, office hours, and the closure notice. Start a new file request and show the fee preview and the estimated ready date.
+4. **Requester view (Maria).** Overview with "From the office", News and events, My requests with the timeline, the Pickup Date, office hours, and the closure notice. Start a new file request and show the fee preview and the estimated ready date.
 5. **File handling (Felix).** In File Requests, use the grouped filters. Confirm Grace's receipt, claim her "Other" request, set its fee, and mark a paid request Ready for Pickup with a Pickup Date.
-6. **Office notices (Nina).** Publish or pin an announcement. Add a partial-day closure ("unavailable 2:00–4:00 PM").
+6. **Alumni news and office notices (Nina). Don't skip this: it's new.** Signed out first, show "Latest from the office" on the landing page and the public News page (News link in the top bar). Then, as Nina, in Announcements make a **New post**: pick **Event**, add a start time and place, a link with button text, and a cover photo with its description, leave **Show on the public site** ticked, and publish. Open it with "See it as users do". Point out the members-only job post: logged-in users see it, the public News page doesn't. Then add a partial-day closure ("unavailable 2:00–4:00 PM").
 7. **Super Admin.** Staff Accounts and permissions, the audit log (every view and decision is recorded), and System Settings (office hours with a break, fees, processing days).
 
 Questions you may get:

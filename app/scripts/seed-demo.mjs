@@ -175,11 +175,35 @@ await rhea.post(`/staff/account-requests/${mariaCopy.id}/data-copy`);
 await ramon.post('/account-requests/deletion', { currentPassword: DEMO_PASSWORD, message: 'I no longer need an account.' });
 await rhea.post(`/staff/users/${teresa.id}/suspend`, { reason: 'Demo: the office is re-checking this account after a reported identity mix-up.' });
 
-console.log('Creating announcements and closure days…');
-await nina.post('/staff/announcements', { title: 'Transcript requests: allow 5 working days', body: 'Transcript of Records requests are processed within 5 working days. You will see "Ready for Pickup" with your Pickup Date in My Requests.', publish: true });
-const pinned = (await nina.post('/staff/announcements', { title: 'Bring a valid ID when you pick up documents', body: 'Documents are released only to the requester. Bring one valid government-issued or school ID.', publish: true })).announcement;
+console.log('Creating announcements (news, events, opportunities, office notices) and closure days…');
+// Posts have a type, can be public (landing page and News page, no login) or for logged-in users only, and can carry
+// a cover photo. The cover reuses a photo already in app/public/photos.
+const eventDay = nextOfficeDay(addDays(today, 30));
+const homecoming = (await nina.post('/staff/announcements', { kind: 'event', title: 'Alumni Homecoming: games, talks and a campus tour', summary: 'Come back to campus for an afternoon with your batchmates. Open to all alumni and their families.', body: `The Registrar / Alumni Office invites all alumni to this year’s homecoming.
+
+What to expect:
+- A short welcome program
+- Board game and quiz tables by batch
+- A guided tour of the new buildings
+
+Bring a valid ID at the gate.`, eventStarts: `${eventDay}T13:00`, eventEnds: `${eventDay}T18:00`, eventLocation: 'Main campus gym', linkUrl: 'https://example.test/homecoming', linkLabel: 'Register for homecoming', isPublic: true, publish: true })).announcement;
+await nina.post(`/staff/announcements/${homecoming.id}/pin`);
+const welcome = (await nina.post('/staff/announcements', { kind: 'news', title: 'Congratulations to our newest alumni', summary: 'Our newest graduates joined the alumni community at this year’s commencement exercises.', body: 'Welcome to the alumni community. Your record in Scholars Records lets you request your Transcript of Records and Certificate of Graduation online, and follow each request until it is ready for pickup.', isPublic: true, publish: true })).announcement;
+try {
+  const photo = await fs.readFile(new URL('../public/photos/graduation.webp', import.meta.url));
+  await nina.put(`/staff/announcements/${welcome.id}/cover`, { data: photo.toString('base64'), alt: 'Graduates in maroon gowns and caps, seen from behind' });
+} catch (error) { console.warn(`  Cover photo skipped: ${error.message}`); }
+await nina.post('/staff/announcements', { kind: 'opportunity', title: 'Free study abroad counseling for alumni', summary: 'Education counselors will answer questions on graduate study abroad, applications and visas.', body: 'Partner education counselors will hold free one-on-one sessions for alumni. If you will need your Transcript of Records, request it early so it is ready in time.', linkUrl: 'https://example.test/study-abroad', linkLabel: 'Book a session', isPublic: true, publish: true });
+await nina.post('/staff/announcements', { kind: 'opportunity', title: 'Job openings shared by alumni employers', summary: 'Alumni-owned companies are hiring. Shown to logged-in alumni only.', body: `Several alumni-owned companies asked us to share openings:
+- Junior software developer
+- Site engineer, civil works
+- Accounting assistant
+
+Apply directly to each company. The office does not collect applications.`, isPublic: false, publish: true });
+await nina.post('/staff/announcements', { kind: 'office_notice', title: 'Transcript requests: allow 5 working days', body: 'Transcript of Records requests are processed within 5 working days. You will see "Ready for Pickup" with your Pickup Date in My Requests.', isPublic: true, publish: true });
+const pinned = (await nina.post('/staff/announcements', { kind: 'office_notice', title: 'Bring a valid ID when you pick up documents', body: 'Documents are released only to the requester. Bring one valid government-issued or school ID.', isPublic: true, publish: true })).announcement;
 await nina.post(`/staff/announcements/${pinned.id}/pin`);
-await nina.post('/staff/announcements', { title: 'Draft: alumni homecoming schedule', body: 'Details to follow.' });
+await nina.post('/staff/announcements', { kind: 'event', title: 'Draft: alumni homecoming schedule', body: 'Details to follow.', eventStarts: `${eventDay}T13:00`, isPublic: true });
 const holiday = nextOfficeDay(addDays(today, 21));
 const closure = (await nina.post('/staff/closure-days', { title: 'Office closed: institutional holiday', details: 'The Registrar / Alumni Office is closed for the day.', startDate: holiday, endDate: holiday, fullDay: true })).closure;
 await nina.post(`/staff/closure-days/${closure.id}/publish`);

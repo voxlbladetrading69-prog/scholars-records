@@ -4,6 +4,7 @@ import {
   Trash2, UserCheck, UserPlus,
 } from 'lucide-react';
 import { PhotoSlot } from '../components/PhotoSlot.jsx';
+import { NewsCard, usePosts } from '../components/news.jsx';
 import { api } from '../lib/api.js';
 import { WEEKDAY_NAMES, closureDates, closureTimeText, formatClock, formatPeso } from '../lib/format.js';
 import { officeNow, openStatus } from '../lib/office.js';
@@ -285,6 +286,23 @@ function FinalCta({ navigate }) {
   );
 }
 
+/* ---------- Latest posts from the office (public ones only). Hidden when there are none. ---------- */
+
+function NewsSection() {
+  const { posts, timeZone, failed } = usePosts({ signedIn: false, limit: 3 });
+  if (failed || !posts?.length) return null;
+  return (
+    <section className="lp-section lp-news" id="news" aria-labelledby="news-title">
+      <div className="lp-head">
+        <h2 id="news-title" tabIndex={-1}>Latest from the office</h2>
+        <p>News, events and opportunities for alumni, and notices about the office.</p>
+      </div>
+      <div className="news-grid">{posts.map((post) => <NewsCard key={post.id} post={post} timeZone={timeZone} />)}</div>
+      <a className="lp-news-more" href="#/news">See all news and events</a>
+    </section>
+  );
+}
+
 export function LandingSections({ navigate }) {
   const { info, failed } = useOfficeInfo();
   return (
@@ -295,6 +313,7 @@ export function LandingSections({ navigate }) {
       <VerifySection />
       <PrivacySection />
       <HoursSection info={info} failed={failed} />
+      <NewsSection />
       <FaqSection />
       <FinalCta navigate={navigate} />
     </>

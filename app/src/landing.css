@@ -282,3 +282,4 @@ html[data-theme="vivid"] .btn-primary:hover svg:last-child { transform: translat
 .auth-page-panel ul { margin: 0; padding: 0; list-style: none; display: grid; gap: 7px; }
 .auth-page-panel li { position: relative; padding-left: 20px; color: var(--text-2); font-size: 14.5px; line-height: 1.45; }
 .auth-page-panel li::before { content: ''; position: absolute; left: 1px; top: .5em; width: 8px; height: 8px; border-radius: 2px; border: 1.5px solid var(--maroon-700); }
+.landing-footer .photo-credit { margin-top: 4px; font-size: 13px; }
