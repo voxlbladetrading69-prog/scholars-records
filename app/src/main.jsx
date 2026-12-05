@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import './styles.css';
 
@@ -180,8 +180,8 @@ function DevOutbox() {
         <ul className="list">
           {entries.map((entry) => (
             <li key={entry.id} className="list-row">
-              <span><strong>{entry.type.replace('_', ' ')}</strong><small>{entry.to} · {formatDate(entry.createdAt)}</small></span>
-              <a href={entry.link}>Open link</a>
+              <span><strong>{entry.type === 'mfa_code' ? 'Sign-in code' : entry.type.replaceAll('_', ' ')}</strong><small>{entry.to} · {formatDate(entry.createdAt)}</small></span>
+              {entry.type === 'mfa_code' ? <code>{entry.code}</code> : <a href={entry.link}>Open link</a>}
             </li>
           ))}
         </ul>
@@ -206,6 +206,7 @@ function AuthCard({ onAuth, setMessage }) {
       if (mode === 'login') {
         const data = await post('/auth/login', { email: form.email, password: form.password });
         onAuth(data.user);
+        if (data.mfaError) setMessage(data.mfaError);
       } else if (mode === 'register') {
         const data = await post('/auth/register', form);
         // Registration never logs the person in: the email must be verified first.
@@ -3041,10 +3042,12 @@ function AppHeader({ user, onLogout, menuOpen, onToggleMenu, emailMode }) {
           {user ? (
             <>
               <div className="header-user-name"><strong>{[user.firstName, user.lastName].filter(Boolean).join(' ') || user.email}</strong><span>{ROLE_LABELS[user.role]}</span></div>
-              <button type="button" className="secondary menu-toggle" aria-expanded={menuOpen} aria-controls="side-nav" onClick={onToggleMenu}>
-                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16" /></svg>
-                <span className="menu-label">Menu</span>
-              </button>
+              {onToggleMenu && (
+                <button type="button" className="secondary menu-toggle" aria-expanded={menuOpen} aria-controls="side-nav" onClick={onToggleMenu}>
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16" /></svg>
+                  <span className="menu-label">Menu</span>
+                </button>
+              )}
               <button type="button" className="secondary" onClick={onLogout}>Log out</button>
             </>
           ) : emailMode === 'simulated' && <Pill tone="warn">Simulated email</Pill>}
@@ -3083,6 +3086,61 @@ function Landing({ onAuth, setMessage }) {
         <DevOutbox />
       </div>
     </div>
+  );
+}
+
+/** Second sign-in step for Staff and the Super Admin: a 6-digit code emailed for this login. */
+function MfaCard({ user, setUser, onLogout, emailMode }) {
+  const [code, setCode] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
+  const inputRef = useRef(null);
+  const simulated = emailMode === 'simulated';
+
+  async function send() {
+    setError('');
+    try { setNotice((await post('/auth/mfa/send')).message); inputRef.current?.focus(); }
+    catch (err) { setError(err.message); }
+  }
+  // A Staff role given during a session, or an expired code: send one straight away.
+  useEffect(() => { if (!user.mfaCodeActive) send(); else inputRef.current?.focus(); }, []);
+
+  async function submit(event) {
+    event.preventDefault();
+    setBusy(true);
+    setError('');
+    try {
+      const data = await post('/auth/mfa/verify', { code });
+      setUser(data.user);
+    } catch (err) {
+      setError(err.message);
+      if (err.code === 'MFA_TOO_MANY' || err.code === 'MFA_CODE_EXPIRED') setCode('');
+    } finally { setBusy(false); }
+  }
+
+  return (
+    <section className="card auth-card mfa-card" aria-labelledby="mfa-title">
+      <p className="eyebrow">STAFF SIGN-IN</p>
+      <h2 id="mfa-title">Enter your sign-in code</h2>
+      <p>Because your account can see other people's records, we also check a code sent to <strong>{user.email}</strong>. It works for 10 minutes.</p>
+      {simulated && <p className="muted">Email is simulated here: the code is in the Dev Outbox, and it is always 123456.</p>}
+      <form onSubmit={submit} noValidate>
+        <label>6-digit code
+          <input ref={inputRef} className="code-input" value={code} onChange={(e) => setCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+            inputMode="numeric" autoComplete="one-time-code" pattern="\d{6}" maxLength={6} required
+            aria-invalid={error ? 'true' : undefined} aria-describedby={error ? 'mfa-error' : undefined} />
+        </label>
+        {error && <p id="mfa-error" className="field-error" role="alert">{error}</p>}
+        {!error && notice && <p className="muted" role="status">{notice}</p>}
+        <button type="submit" disabled={busy || code.length !== 6}>{busy ? 'Checking…' : 'Continue'}</button>
+      </form>
+      <div className="button-row">
+        <button type="button" className="link-button" onClick={send}>Send a new code</button>
+        <button type="button" className="link-button" onClick={onLogout}>Log out</button>
+      </div>
+      <p className="muted small">No email? Check your spam folder. If it still does not arrive, contact the Super Admin.</p>
+    </section>
   );
 }
 
@@ -3166,6 +3224,15 @@ function App() {
   if (path === '/reset-password') return plainPage(<ResetPasswordPage />);
   if (path === '/confirm-email') return plainPage(<ConfirmEmailPage />);
   if (!user) return plainPage(<Landing onAuth={onAuth} setMessage={setMessage} />);
+  if (user.mfaPending) return (
+    <>
+      <a className="skip-link" href="#main">Skip to content</a>
+      <AppHeader user={user} onLogout={logout} emailMode={emailMode} />
+      <main id="main" className="shell"><MfaCard user={user} setUser={setUser} onLogout={logout} emailMode={emailMode} /></main>
+      <AppFooter />
+      {toast}
+    </>
+  );
 
   const isUserPage = USER_PAGES.some((item) => item.key === current.key);
   const title = current.key === 'overview' ? `Welcome, ${user.firstName || 'back'}` : current.label;

@@ -98,6 +98,7 @@ Run these in Supabase SQL Editor, in order:
 10. `app/db/migrations/010_lock_data_api.sql` — executed December 4. Row level security on every table, and all grants removed from Supabase's Data API roles (`anon`, `authenticated`). The app only uses the database through its own server.
 11. `app/db/migrations/011_super_admin_lock_confidentiality.sql` — executed December 5 on the live database. `staff_assignments.confidentiality_acknowledged_at`, a unique index allowing only one Super Admin, and the `protect_super_admin` trigger that refuses demoting, suspending, deactivating or deleting the Super Admin (even through direct SQL).
 12. `app/db/migrations/012_hours_closures_fees.sql` — executed December 5 on the live database. Office hours per weekday with breaks (set to the Registrar's published hours), `office_closure_days.kind` for partial-day closures, file request fee and payment-proof columns, `estimated_ready_date`, and the settings `processing_days`, `file_request_fees`, `payment_instructions`, `payment_url`.
+13. `app/db/migrations/013_staff_mfa_email.sql` — executed December 5 on the live database. MFA columns on `auth_sessions`: `mfa_verified_at`, `mfa_code_hash`, `mfa_code_expires_at`, `mfa_attempts`, `mfa_sent_at`.
 
 **December 4: the database was reset for production.** The development data (all synthetic) was erased with `app/db/reset-database.sql`, the bucket was emptied, and `app/scripts/setup-database.mjs` rebuilt it from migrations 001–010. This Supabase project is now the live database: do not run the automated tests or the demo seed against it. A separate free project is needed for further development and testing. The first audit entry is a `reset_check` row from the post-reset check that the audit log refuses deletes.
 
@@ -152,6 +153,16 @@ The look changed; features and rules did not. Chosen by the user from three dire
 - **Checked** on the throwaway local database at 375px across 11 pages: no text under 4.5:1 contrast, no tap target under 44px, no horizontal scrolling.
 - **Simpler Staff filters:** one shared `ViewSwitcher` for File Requests, Account Requests, Announcements and Closure Days. File Requests' nine views are grouped under labels (Queue, Payments, Yours, History) with counts. On phones, any filter with more than four choices becomes one labelled dropdown (grouped the same way) instead of five rows of wrapped buttons; shorter filters share one even row. Checked at desktop and 375px, and with the keyboard.
 
+## MFA for Staff and the Super Admin by emailed code (December 5)
+
+The first "after release" item (Final Draft Section 18, Phases.md). The user chose **email code** over an authenticator app.
+
+- **How it works:** after the password, a Staff or Super Admin login (or an email verification that makes the Super Admin) emails a 6-digit code and shows "Enter your sign-in code". Staff and Super Admin tools stay closed on the server (`MFA_REQUIRED`) until the code is entered. One code per session: each new login needs a new code, and logging in elsewhere does not unlock other sessions. Plain Users have no extra step.
+- **Rules:** the code works for 10 minutes, is stored only as a hash on its session, and allows 5 wrong tries, after which a new code is needed. "Send a new code" works once every 30 seconds. Successful and failed codes are in the audit log (`mfa_verified`, `mfa_code_failed`). Giving someone the Staff role already ends their sessions, so they always meet the code at their next login.
+- **Email:** with `EMAIL_MODE=smtp` (live) the code is random and sent through Gmail; simulated mode always uses `123456` and the Dev Outbox shows it. With `EMAIL_MODE=off`, Staff and Super Admin tools cannot be opened (the message says to turn email back on).
+- **Not included (still deferred):** recovery if a Staff member loses access to their email (the Super Admin can change their email), rate limiting and lockouts across logins.
+- **Tests (December 5), throwaway local database only:** new suite 37/37 (bootstrap and login codes, server refusals before the code, wrong, malformed, too many, expired and resent codes, 30-second wait, separate sessions, Users unaffected, hashed storage, audit). Checked in the browser at desktop and 375px: code screen, error under the field, Staff pages after the code, Dev Outbox showing codes.
+
 ## Office hours, partial closures, fees and estimated ready date (December 5)
 
 Asked by the user after comparing the site with the CIT-U Registrar's Office page (https://cit.edu/university-registrars-office/). The spec had "no fees or payment"; the user decided to add fees **without the site taking any payment**, and **regular processing only** (no express).
@@ -167,7 +178,7 @@ Asked by the user after comparing the site with the CIT-U Registrar's Office pag
 ## Deferred (decided December 4; do before handling real alumni data at scale)
 
 - **Own email domain:** Gmail SMTP works, but a school or own domain (with SPF/DKIM) would keep messages out of spam and look more official.
-- **MFA for Staff and Super Admin** (Phases.md: the first thing to add before real alumni data).
+- ~~MFA for Staff and Super Admin~~ — done December 5 (emailed code; see above).
 - **Login protection:** rate limiting, temporary lockouts, CAPTCHA, generic messages.
 - **Least-privilege database role** for the app, so its connection cannot change the schema or drop the audit triggers.
 - **Malware scanning** of uploads.

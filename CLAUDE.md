@@ -40,7 +40,8 @@ Ignore:
 - Roles and permissions are checked on the server. Never trust a role sent by the browser.
 - Run SQL migrations in numeric order (`app/db/migrations/NNN_*.sql`). Migrations are additive.
 - Windows/PowerShell: use `npm.cmd run dev` from `app/`.
-- **Deferred until after the initial release:** MFA for Staff/Super Admin, rate limiting, lockouts, CAPTCHA. Also deferred: recovery when the old email is lost, and handling duplicate student IDs.
+- **MFA for Staff/Super Admin is done** (emailed 6-digit code per session; `123456` in simulated mode).
+- **Deferred until after the initial release:** rate limiting, lockouts, CAPTCHA. Also deferred: recovery when the old email is lost, and handling duplicate student IDs.
 
 ## Still undecided
 

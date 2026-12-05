@@ -444,3 +444,10 @@ fieldset.form-section legend { padding: 0; margin-bottom: 4px; font-family: var(
   .view-switcher:not(.collapses) .tabs { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; }
   .view-switcher:not(.collapses) .tab { padding-left: 8px; padding-right: 8px; }
 }
+
+/* Staff sign-in code (MFA) */
+.mfa-card { max-width: 480px; margin: 32px auto; }
+.mfa-card form { display: grid; gap: 12px; margin: 16px 0 8px; }
+.mfa-card label { display: grid; gap: 6px; font-weight: 600; }
+.mfa-card .code-input { font-size: 28px; letter-spacing: .4em; font-variant-numeric: tabular-nums; text-align: center; max-width: 240px; padding: 8px 12px; }
+.mfa-card .button-row { gap: 8px 20px; }

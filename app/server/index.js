@@ -4,7 +4,7 @@ import cors from 'cors';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { randomBytes, randomUUID, scryptSync, timingSafeEqual, createHash, createHmac } from 'node:crypto';
+import { randomBytes, randomInt, randomUUID, scryptSync, timingSafeEqual, createHash, createHmac } from 'node:crypto';
 import pg from 'pg';
 import { createSmtpSender } from './email.js';
 
@@ -153,16 +153,16 @@ async function writeOutbox(entries) {
 
 const EMAIL_UNAVAILABLE = 'Email is not available yet, so this cannot be done online. Contact the Registrar / Alumni Office.';
 
-async function sendEmail({ to, type, link }) {
+async function sendEmail({ to, type, link, code }) {
   if (emailOff) return null;
   if (smtpSend) {
-    try { return await smtpSend({ to, type, link }); }
+    try { return await smtpSend({ to, type, link, code }); }
     catch (error) {
       console.error(`[email] ${type} could not be sent: ${error.message}`);
       throw new HttpError(502, 'The email could not be sent right now. Try again in a few minutes.');
     }
   }
-  const entry = { id: randomUUID(), to, type, link, code: '123456', createdAt: new Date().toISOString() };
+  const entry = { id: randomUUID(), to, type, link, code: code || '123456', createdAt: new Date().toISOString() };
   const outbox = await readOutbox();
   outbox.unshift(entry);
   await writeOutbox(outbox);
@@ -208,8 +208,8 @@ async function createSession(client, userId) {
   const raw = makeToken();
   const expiresAt = new Date(Date.now() + sessionDays * 24 * 60 * 60 * 1000);
   await client.query('delete from public.auth_sessions where user_id = $1 and expires_at < now()', [userId]);
-  await client.query('insert into public.auth_sessions (user_id, token_hash, expires_at) values ($1, $2, $3)', [userId, hashToken(raw), expiresAt]);
-  return { raw, expiresAt };
+  const inserted = await client.query('insert into public.auth_sessions (user_id, token_hash, expires_at) values ($1, $2, $3) returning id', [userId, hashToken(raw), expiresAt]);
+  return { raw, expiresAt, id: inserted.rows[0].id };
 }
 
 const USER_SELECT = `
@@ -232,7 +232,7 @@ async function currentUser(req) {
   const raw = parseCookies(req).sr_session;
   if (!raw) return null;
   const result = await pool.query(`
-    ${USER_SELECT}
+    ${USER_SELECT.replace('select u.id,', 'select s.id as session_id, s.mfa_verified_at, coalesce(s.mfa_code_expires_at > now(), false) as mfa_code_active, u.id,')}
     join public.auth_sessions s on s.user_id = u.id
     where s.token_hash = $1 and s.expires_at > now()
   `, [hashToken(raw)]);
@@ -249,6 +249,10 @@ function publicUser(user) {
     positionTitle: user.position_title || null,
     // Staff acknowledge the confidentiality notice before any staff tool opens (Final Draft, Section 5.4).
     confidentialityAcknowledged: user.role !== 'staff' || Boolean(user.confidentiality_acknowledged_at),
+    // Staff and the Super Admin enter an emailed code once per session before their tools open.
+    // Only rows read with their session (currentUser, or a login that sets it to null) carry mfa_verified_at.
+    mfaPending: isElevated(user) && user.mfa_verified_at === null,
+    mfaCodeActive: Boolean(user.mfa_code_active),
     permissions: user.role === 'user' ? {} : {
       accountRequests: Boolean(user.account_requests), documentAccess: Boolean(user.document_access),
       recordLookup: Boolean(user.record_lookup), recordEdit: Boolean(user.record_edit),
@@ -266,17 +270,50 @@ function requireAuth(req, res, next) {
   }).catch(next);
 }
 
+const isElevated = (user) => user?.role === 'staff' || user?.role === 'super_admin';
+const MFA_REQUIRED = { error: 'Enter the sign-in code we emailed you before using Staff tools.', code: 'MFA_REQUIRED' };
+
 function requireRole(...roles) {
-  return (req, res, next) => roles.includes(req.user.role) ? next() : res.status(403).json({ error: 'Insufficient role.' });
+  return (req, res, next) => {
+    if (!roles.includes(req.user.role)) return res.status(403).json({ error: 'Insufficient role.' });
+    if (isElevated(req.user) && !req.user.mfa_verified_at) return res.status(403).json(MFA_REQUIRED);
+    next();
+  };
 }
 
 function requirePermission(permission) {
   return (req, res, next) => {
+    if (isElevated(req.user) && !req.user.mfa_verified_at) return res.status(403).json(MFA_REQUIRED);
     if (req.user.role === 'super_admin') return next();
     if (req.user.role !== 'staff' || !req.user[permission]) return res.status(403).json({ error: 'Permission required.' });
     if (!req.user.confidentiality_acknowledged_at) return res.status(403).json({ error: 'Acknowledge the confidentiality and data-handling notice first.', code: 'CONFIDENTIALITY_REQUIRED' });
     next();
   };
+}
+
+const MFA_CODE_MINUTES = 10;
+const MFA_MAX_ATTEMPTS = 5;
+const MFA_RESEND_SECONDS = 30;
+const mfaCodeHash = (sessionId, code) => hashToken(`mfa:${sessionId}:${code}`);
+
+/**
+ * Emails a new 6-digit sign-in code for one session and replaces any earlier code.
+ * Simulated email always uses 123456 (development rule); real email uses a random code.
+ */
+async function issueMfaCode(sessionId, email) {
+  if (emailOff) throw new HttpError(503, 'Staff and Super Admin accounts need a sign-in code by email, and email is turned off. Turn email back on (EMAIL_MODE=smtp) to use Staff tools.', { code: 'EMAIL_UNAVAILABLE' });
+  const code = smtpSend ? String(randomInt(0, 1000000)).padStart(6, '0') : '123456';
+  await pool.query(
+    `update public.auth_sessions set mfa_code_hash = $2, mfa_code_expires_at = now() + interval '${MFA_CODE_MINUTES} minutes', mfa_attempts = 0, mfa_sent_at = now() where id = $1`,
+    [sessionId, mfaCodeHash(sessionId, code)]
+  );
+  await sendEmail({ to: email, type: 'mfa_code', code, link: clientOrigin });
+}
+
+/** After a login of a Staff or Super Admin account: send the code, and report a failure without undoing the login. */
+async function startMfa(sessionId, user) {
+  try { await issueMfaCode(sessionId, user.email); return null; }
+  catch (error) { return error instanceof HttpError ? error.message : 'The sign-in code could not be sent. Try "Send a new code".'; }
 }
 
 async function confirmOwnPassword(client, userId, password) {
@@ -473,7 +510,11 @@ app.post('/api/auth/verify-email', requireDb, async (req, res, next) => {
       return { user: await loadUser(client, userId), session: created };
     });
     setSessionCookie(res, session.raw, sessionDays * 24 * 60 * 60);
-    res.json({ message: 'Email verified.', user: publicUser(user) });
+    if (!isElevated(user)) return res.json({ message: 'Email verified.', user: publicUser(user) });
+    user.mfa_verified_at = null;
+    const mfaError = await startMfa(session.id, user);
+    user.mfa_code_active = !mfaError;
+    res.json({ message: 'Email verified.', user: publicUser(user), mfaError });
   } catch (error) { next(error); }
 });
 
@@ -495,7 +536,11 @@ app.post('/api/auth/login', requireDb, async (req, res, next) => {
       return { user: await loadUser(client, userId), session: created };
     });
     setSessionCookie(res, session.raw, sessionDays * 24 * 60 * 60);
-    res.json({ user: publicUser(user) });
+    if (!isElevated(user)) return res.json({ user: publicUser(user) });
+    user.mfa_verified_at = null;
+    const mfaError = await startMfa(session.id, user);
+    user.mfa_code_active = !mfaError;
+    res.json({ user: publicUser(user), mfaError });
   } catch (error) { next(error); }
 });
 
@@ -509,6 +554,49 @@ app.post('/api/auth/logout', requireDb, async (req, res, next) => {
 });
 
 app.get('/api/auth/me', requireDb, async (req, res, next) => { try { res.json({ user: publicUser(await currentUser(req)) }); } catch (error) { next(error); } });
+
+// Multi-factor sign-in for Staff and the Super Admin (Final Draft, Section 18): one emailed code per session.
+app.post('/api/auth/mfa/send', requireDb, requireAuth, async (req, res, next) => {
+  try {
+    if (!isElevated(req.user)) return res.status(400).json({ error: 'This account does not need a sign-in code.' });
+    if (req.user.mfa_verified_at) return res.json({ message: 'You are already signed in.', user: publicUser(req.user) });
+    const recent = await pool.query(`select 1 from public.auth_sessions where id = $1 and mfa_sent_at > now() - interval '${MFA_RESEND_SECONDS} seconds'`, [req.user.session_id]);
+    if (recent.rowCount) return res.status(400).json({ error: `A code was just sent. Wait ${MFA_RESEND_SECONDS} seconds before asking for another.`, code: 'MFA_WAIT' });
+    await issueMfaCode(req.user.session_id, req.user.email);
+    res.json({ message: smtpSend ? `We sent a new code to ${req.user.email}.` : 'A new code is in the Dev Outbox (123456).' });
+  } catch (error) { next(error); }
+});
+
+app.post('/api/auth/mfa/verify', requireDb, requireAuth, async (req, res, next) => {
+  try {
+    if (!isElevated(req.user)) return res.status(400).json({ error: 'This account does not need a sign-in code.' });
+    if (req.user.mfa_verified_at) return res.json({ user: publicUser(req.user) });
+    const code = String(req.body?.code || '').replace(/\s+/g, '');
+    if (!/^\d{6}$/.test(code)) return res.status(400).json({ error: 'Enter the 6-digit code from the email.' });
+    const sessionId = req.user.session_id;
+    // Wrong tries are counted and committed, so the outcome is returned instead of thrown.
+    const outcome = await withTransaction(async (client) => {
+      const found = await client.query('select mfa_code_hash, mfa_attempts, coalesce(mfa_code_expires_at > now(), false) as code_valid from public.auth_sessions where id = $1 for update', [sessionId]);
+      const row = found.rows[0];
+      if (!row?.mfa_code_hash || !row.code_valid) return { status: 400, error: 'This code has expired. Send a new code.', code: 'MFA_CODE_EXPIRED' };
+      if (row.mfa_attempts >= MFA_MAX_ATTEMPTS) return { status: 400, error: 'Too many wrong codes. Send a new code.', code: 'MFA_TOO_MANY' };
+      const expected = Buffer.from(row.mfa_code_hash);
+      const given = Buffer.from(mfaCodeHash(sessionId, code));
+      if (expected.length !== given.length || !timingSafeEqual(expected, given)) {
+        const attempts = row.mfa_attempts + 1;
+        await client.query('update public.auth_sessions set mfa_attempts = $2 where id = $1', [sessionId, attempts]);
+        await audit(client, { actorUserId: req.user.id, action: 'mfa_code_failed', targetType: 'user', targetId: req.user.id, metadata: { attempt: attempts } });
+        const left = MFA_MAX_ATTEMPTS - attempts;
+        return { status: 400, error: left > 0 ? `That code is not correct. ${left} ${left === 1 ? 'try' : 'tries'} left.` : 'Too many wrong codes. Send a new code.', code: left > 0 ? 'MFA_CODE_WRONG' : 'MFA_TOO_MANY' };
+      }
+      await client.query('update public.auth_sessions set mfa_verified_at = now(), mfa_code_hash = null, mfa_code_expires_at = null, mfa_attempts = 0 where id = $1', [sessionId]);
+      await audit(client, { actorUserId: req.user.id, action: 'mfa_verified', targetType: 'user', targetId: req.user.id });
+      return { status: 200 };
+    });
+    if (outcome.status !== 200) return res.status(outcome.status).json({ error: outcome.error, code: outcome.code });
+    res.json({ user: publicUser(await currentUser(req)) });
+  } catch (error) { next(error); }
+});
 
 app.post('/api/auth/forgot-password', requireDb, async (req, res, next) => {
   if (emailOff) return res.status(503).json({ error: 'Password reset by email is not available yet. Contact the Registrar / Alumni Office.', code: 'EMAIL_UNAVAILABLE' });
