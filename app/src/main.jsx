@@ -1124,7 +1124,7 @@ function UserArea({ user, page = 'overview', navigate, setMessage, showLoginProm
     if (user.role === 'user' && state.recordStatus !== 'approved') setDialogOpen(true);
   }, [state, showLoginPrompt]);
 
-  if (!state) return <p className="muted" role="status">Loading your record…</p>;
+  if (!state) return <LoadingCard label="Loading your record…" />;
   const prompt = recordPromptContent(state);
   const approved = state.recordStatus === 'approved';
   const goToRecord = () => navigate('record');
@@ -1248,7 +1248,7 @@ function RequestDetail({ requestId, currentUser, onClose, onChanged, setMessage 
     finally { setBusy(false); }
   }
 
-  if (!detail) return <section className="card"><p className="muted">Loading request…</p></section>;
+  if (!detail) return <LoadingCard label="Loading request…" />;
   const { request, user, record, events, documents } = detail;
   const reviewable = ['pending', 'under_review'].includes(request.status);
   const revocable = request.status === 'approved' && user.record_status === 'approved';
@@ -1566,7 +1566,7 @@ function FileRequestDetail({ requestId, currentUser, meta, onClose, onChanged, s
     finally { setBusy(false); }
   }
 
-  if (!data) return <section className="card"><p className="muted">Loading request…</p></section>;
+  if (!data) return <LoadingCard label="Loading request…" />;
   const { summary, details } = data;
   const status = summary.status;
   const canDiscard = status === 'pending' || (status === 'ongoing' && (summary.claimedByMe || isSuperAdmin));
@@ -2057,7 +2057,7 @@ function RecordLookupDetail({ userId, currentUser, onClose, setMessage }) {
   }, [userId]);
   useEffect(() => { load(); }, [load]);
 
-  if (!detail) return <section className="card"><p className="muted">Loading record…</p></section>;
+  if (!detail) return <LoadingCard label="Loading record…" />;
   const { user, record, documents } = detail;
   return (
     <section className="card">
@@ -2339,7 +2339,7 @@ function AccountSettings({ user, setMessage, onChanged }) {
     finally { setBusy(''); }
   }
 
-  if (!account) return <section className="card"><h2>Account settings</h2><p className="muted">Loading…</p></section>;
+  if (!account) return <LoadingCard label="Loading account settings…" />;
   const passwordMismatch = passwordForm.confirm && passwordForm.newPassword !== passwordForm.confirm;
   return (
     <section className="card" id="account-settings">
@@ -2495,11 +2495,20 @@ function humanize(action) {
   return action.replace(/_/g, ' ').replace(/^./, (char) => char.toUpperCase());
 }
 
+/** "feeAmount" → "Fee amount", "request_type" → "Request type". */
+const keyLabel = (key) => key.replace(/_/g, ' ').replace(/([a-z])([A-Z])/g, '$1 $2').toLowerCase().replace(/^./, (char) => char.toUpperCase());
+const auditValue = (value) => {
+  if (value === null || value === undefined || value === '') return '—';
+  if (typeof value === 'boolean') return value ? 'yes' : 'no';
+  if (typeof value === 'object') return JSON.stringify(value);
+  return typeof value === 'string' && /^[a-z]+(_[a-z]+)+$/.test(value) ? value.replace(/_/g, ' ') : String(value);
+};
+
 function auditSummary(entry) {
   const parts = Object.entries(entry.metadata || {})
     .filter(([key]) => key !== 'subjectUserId')
-    .map(([key, value]) => `${key}: ${typeof value === 'object' ? JSON.stringify(value) : value}`);
-  if (entry.personal) parts.push(...Object.entries(entry.personal).map(([key, value]) => `${key}: ${value ?? '—'}`));
+    .map(([key, value]) => `${keyLabel(key)}: ${auditValue(value)}`);
+  if (entry.personal) parts.push(...Object.entries(entry.personal).map(([key, value]) => `${keyLabel(key)}: ${auditValue(value)}`));
   return parts.join(' · ');
 }
 
@@ -2551,7 +2560,7 @@ function AccountRequestDetail({ requestId, currentUser, onClose, onChanged, setM
     finally { setBusy(false); }
   }
 
-  if (!detail) return <section className="card"><p className="muted">Loading request…</p></section>;
+  if (!detail) return <LoadingCard label="Loading request…" />;
   const { request, user, record, events, documents, correction, blockers } = detail;
   const open = ['pending', 'under_review'].includes(request.status);
   const deleted = user.account_status === 'deactivated';
@@ -2711,7 +2720,7 @@ function SystemSettingsPanel({ setMessage }) {
   const [busy, setBusy] = useState(false);
   const load = useCallback(() => api('/admin/settings').then((data) => { setForm(data.settings); setRules(data.rules); }).catch((error) => setMessage(error.message)), [setMessage]);
   useEffect(() => { load(); }, [load]);
-  if (!form) return <section className="card"><p className="muted">Loading settings…</p></section>;
+  if (!form) return <LoadingCard label="Loading settings…" />;
 
   const schedule = form.officeHours.schedule || {};
   const setDay = (day, sessions) => {
@@ -2973,6 +2982,17 @@ function StaffPage({ page, user, setUser, setMessage }) {
   }
 }
 
+function LoadingCard({ label = 'Loading…' }) {
+  return (
+    <div className="loading-card" role="status" aria-live="polite">
+      <span className="sr-only">{label}</span>
+      <span className="skeleton skeleton-title" aria-hidden="true" />
+      <span className="skeleton" aria-hidden="true" />
+      <span className="skeleton skeleton-short" aria-hidden="true" />
+    </div>
+  );
+}
+
 function Wordmark() {
   return (
     <a className="wordmark" href="/">
@@ -2993,7 +3013,7 @@ function AppHeader({ user, onLogout, menuOpen, onToggleMenu, emailMode }) {
               <div className="header-user-name"><strong>{[user.firstName, user.lastName].filter(Boolean).join(' ') || user.email}</strong><span>{ROLE_LABELS[user.role]}</span></div>
               <button type="button" className="secondary menu-toggle" aria-expanded={menuOpen} aria-controls="side-nav" onClick={onToggleMenu}>
                 <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16" /></svg>
-                Menu
+                <span className="menu-label">Menu</span>
               </button>
               <button type="button" className="secondary" onClick={onLogout}>Log out</button>
             </>
@@ -3109,7 +3129,7 @@ function App() {
     </>
   );
 
-  if (checking) return plainPage(<p className="muted" role="status">Loading Scholars Records…</p>);
+  if (checking) return plainPage(<LoadingCard label="Loading Scholars Records…" />);
   const path = window.location.pathname;
   if (path === '/privacy') return plainPage(<PrivacyNotice />);
   if (path === '/verify-email') return plainPage(<VerifyPage onAuth={onAuth} />);
@@ -3140,11 +3160,11 @@ function App() {
         <main id="main" className="content">
           <div className="page-head">
             <h1 id="page-title" tabIndex={-1}>{title}</h1>
-            <p className="subtitle">{current.subtitle}</p>
+            {isUserPage || current.key === 'staff/access' ? <p className="subtitle">{current.subtitle}</p> : null}
           </div>
           {isUserPage
             ? <UserArea user={user} page={current.key} navigate={navigate} setMessage={setMessage} showLoginPrompt={justLoggedIn} onLoginPromptShown={() => setJustLoggedIn(false)} />
-            : <StaffPage page={current.key} user={user} setUser={setUser} setMessage={setMessage} />}
+            : <div className="staff-page"><StaffPage page={current.key} user={user} setUser={setUser} setMessage={setMessage} /></div>}
         </main>
       </div>
       <AppFooter />

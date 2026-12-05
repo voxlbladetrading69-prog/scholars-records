@@ -144,6 +144,13 @@ The look changed; features and rules did not. Chosen by the user from three dire
 - **Privacy notice and terms of use** at `/privacy`, linked from the sign-up checkbox and the footer. Plain language: what is collected and why, who sees it, service providers (Vercel, Supabase, Google mail and fonts), retention (documents 90 days after the decision, data copies 7 days, deletion is anonymization), protection, RA 10173 rights, contact, and short terms. **Marked as a draft for the school's Data Protection Officer**; the DPO contact is still to be added. New sign-ups store notice version `2026-12-05-draft` (was `phase1-v1`; the version is in both `server/index.js` and `src/main.jsx`).
 - **Checked in the browser** on the throwaway local database (desktop, 768px tablet, 375px phone, keyboard): no horizontal scrolling, focus visible, step validation stops on missing required fields, phone menu works.
 
+### Design polish (December 5, later)
+
+- **Design system written down:** `design-system/scholars-records/MASTER.md` (tokens, type, layout, components, copy rules, what is not allowed).
+- **Staff pages:** the card's repeated title is now visually hidden (kept for screen readers) and the page subtitle dropped, so each page has one heading. Destructive buttons inside lists (Cancel closure, Archive, Remove Staff) are outlined red instead of solid red. Header buttons no longer wrap. Audit log filters line up in one row, and audit details read "Fee amount: 100" instead of "feeAmount: 100".
+- **Everywhere:** skeleton loading cards instead of bare "Loading…" text. The side menu scrolls on its own on long pages. Every checkbox and radio row is a 44px target. On phones under 420px the Menu button is icon-only (still labelled for screen readers), and the office-hours editor stacks its time fields.
+- **Checked** on the throwaway local database at 375px across 11 pages: no text under 4.5:1 contrast, no tap target under 44px, no horizontal scrolling.
+
 ## Office hours, partial closures, fees and estimated ready date (December 5)
 
 Asked by the user after comparing the site with the CIT-U Registrar's Office page (https://cit.edu/university-registrars-office/). The spec had "no fees or payment"; the user decided to add fees **without the site taking any payment**, and **regular processing only** (no express).

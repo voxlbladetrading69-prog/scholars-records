@@ -1,0 +1,69 @@
+# Scholars Records design system: "Heritage maroon"
+
+The source of truth for how the app looks. The tokens live at the top of `app/src/styles.css`. Components use the variables, never raw hex values.
+
+## Principles
+
+1. **Official, calm, readable.** A records office, not a startup. No gradients, glass effects or emoji.
+2. **One job per page.** The side menu moves between pages; filters inside a page are segmented buttons.
+3. **Say what happens and why.** Buttons name the action ("Send receipt details"), and disabled buttons have a hint nearby.
+4. **Accessible by default.** Text contrast is at least 4.5:1, tap targets are at least 44px, focus is always visible, and meaning never relies on colour alone.
+
+## Colour
+
+| Token | Value | Use |
+|---|---|---|
+| `--maroon-700` | `#7A1F2B` | Primary buttons, active menu item, links |
+| `--maroon-600` | `#8F2A37` | Primary hover |
+| `--maroon-800` / `--maroon-900` | `#651922` / `#4E131B` | Text on light maroon, landing panel |
+| `--maroon-50` / `--maroon-100` | `#FAF1F2` / `#F3E3E5` | Selected and highlighted backgrounds, focus halo |
+| `--gold-500` | `#C9A227` | **Decorative only:** header rule, pinned stripe, mark underline. Never text. |
+| `--gold-700` | `#8A6116` | The only gold allowed as text (eyebrows), 5.3:1 on white |
+| `--bg` / `--surface` / `--surface-2` | `#FAF8F5` / `#FFFFFF` / `#F4F0EA` | Page, cards, insets and filter groups |
+| `--border` / `--border-strong` | `#E6DED3` / `#CBBFB0` | Card edges / inputs and secondary buttons |
+| `--text` / `--text-2` / `--muted` | `#2B1B1B` / `#4F403C` / `#6B5C57` | Body / secondary / helper. `--muted` is the lightest text allowed (6:1). |
+| Status pairs | ok `#E3F1E7`/`#1D5E35`, warn `#FBEFD5`/`#714A00`, bad `#FBE4E4`/`#8F1C1C`, info `#E8EEF5`/`#24456B`, neutral `#EFEAE3`/`#4F403C` | Pills, messages, calendar |
+
+## Type
+
+- **Headings:** EB Garamond 600. Page title `clamp(28px, 3.2vw, 36px)`, card title 22px, section 18px.
+- **Body:** Source Sans 3, 16px, line height 1.5. Helper text 14px. Nothing smaller than 12px (only menu group labels and pills).
+- **Eyebrow:** 13px, bold, uppercase, `--gold-700`, `letter-spacing: .08em`.
+
+## Layout
+
+- **Shell:** sticky header (4px maroon top border, gold rule underneath), a 236px side menu, and content up to 1240px wide.
+- **Narrower than 960px:** the menu collapses behind a "Menu" button. Narrower than 760px: every grid is one column.
+- **Page head:** an h1 that receives focus on page change, then a subtitle on user pages. Staff pages hide the first card's repeated heading visually.
+- **Spacing:** 4px base, with 8, 12, 16, 20, 24 and 32px in use. Cards have 24px padding (18px on phones), 20px between cards, and a 14px radius.
+
+## Components
+
+| Component | Class | Rules |
+|---|---|---|
+| Primary button | `button` | Maroon, 44px minimum height, one per area |
+| Secondary button | `button.secondary` | White with a strong border, maroon text |
+| Destructive button | `button.danger` | Solid red only in a confirm step. Inside lists it is outlined red. |
+| Text button | `.link-button` | 44px tall, underlined on hover |
+| Segmented filter | `.tabs` and `.tab` with `aria-pressed` | For views inside a page, never for navigation |
+| Status pill | `Pill tone=ok/warn/bad/neutral` | Always has a text label |
+| Card | `.card` and `.card-heading` | Title on the left, at most one or two actions on the right (no wrapping) |
+| Read-only details | `dl.rows` | Shows "Not provided" in italics instead of an empty box |
+| Prompt banner | `.record-prompt-action/-feedback/-status` | 5px left border; one action button |
+| Toast | `.message.toast` | Bottom centre, can be dismissed, closes after 7s, red tone for errors |
+| Wizard | `.wizard-steps` and `.wizard-meter` | Numbered steps with `aria-current="step"`, validation on Next, autosave |
+| Loading | `LoadingCard` | Skeleton bars; still for reduced-motion users |
+| Money | `formatPeso()` | `₱1,234.00` (en-PH) |
+| Dates | `formatDay` / `formatDate` / `formatBirthDate` | Never show raw ISO dates |
+
+## Copy
+
+- Plain words, sentence case, no internal terms ("UNIFIED ACCESS", "prototype").
+- Status values use readable labels; the database stays snake_case.
+- Users see "Processing", "Ready for Pickup" and "Released". "Claim" is a Staff-only word.
+
+## Not allowed
+
+- The official CIT-U seal or logo without written permission. Use the "SR" wordmark.
+- Gold text other than `--gold-700`, text lighter than `--muted`, or tap targets under 44px.
+- Hover-only information, or placeholder text instead of a label.
