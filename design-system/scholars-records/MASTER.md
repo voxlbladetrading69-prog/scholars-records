@@ -60,6 +60,8 @@ Both themes use the same colours, fonts, radii, spacing and layout, so contrast 
 - **Narrower than 960px:** the menu collapses behind a "Menu" button. Narrower than 760px: every grid is one column.
 - **Page head:** an h1 that receives focus on page change, then a subtitle on user pages. Staff pages hide the first card's repeated heading visually.
 - **Spacing:** 4px base, with 8, 12, 16, 20, 24 and 32px in use. Cards have 24px padding (18px on phones), 20px between cards, and an 18px radius (`--radius-lg`). Radii: 8 / 12 / 18 / 28px.
+- **Focus ring:** `--focus` (a 3px surface gap, then 2px maroon). Any component that sets its own `box-shadow` must restate the ring in its own `:focus-visible` rule, or the ring disappears.
+- **Code splitting:** pages load on first visit. Styles a shared component needs go with that component (for example `ledger.css` in `LedgerBackground.jsx`), never in a page's CSS file.
 
 ## Components
 
@@ -78,7 +80,9 @@ Both themes use the same colours, fonts, radii, spacing and layout, so contrast 
 | Wizard | `.wizard-steps` and `.wizard-meter` | Numbered steps with `aria-current="step"`, validation on Next, autosave |
 | Loading | `LoadingCard` | Skeleton bars; still for reduced-motion users |
 | Money | `formatPeso()` | `₱1,234.00` (en-PH) |
-| Dates | `formatDay` / `formatDate` / `formatBirthDate` | Never show raw ISO dates |
+| Dates | `formatDay` / `formatDate` / `formatBirthDate` | Never show raw ISO dates, in server messages too (`readableDay()`) |
+| Post card | `NewsCard` (`.news-card`) | Type label with icon, title link covering the card (focus ring on the card), optional cover photo; events get a date tile |
+| Page title in a lone card | `h1.card-title` | Pages that are one card (email links, sign-in code) still have an h1, at card size |
 
 ## Copy
 
@@ -88,7 +92,7 @@ Both themes use the same colours, fonts, radii, spacing and layout, so contrast 
 
 ## Not allowed
 
-- Any university name, seal or logo (this is an unbranded proposal). Use the "SR" wordmark.
+- Any university name, seal or logo (this is an unbranded proposal). Use the "SR" wordmark. Photos may show the school, as agreed on December 6, with the credit in the footer.
 - Glass, gradients or looping motion outside the Vivid theme tokens.
 - Gold text other than `--gold-700`, text lighter than `--muted`, or tap targets under 44px.
 - Hover-only information, or placeholder text instead of a label.

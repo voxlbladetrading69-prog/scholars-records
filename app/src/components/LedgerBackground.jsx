@@ -1,5 +1,6 @@
 import React, { useEffect, useRef } from 'react';
 import { useMotionAllowed } from '../lib/theme.js';
+import '../ledger.css';
 
 /*
  * "Ledger" background: ruled lines with dot marks, like a page of a records book.

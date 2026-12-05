@@ -1,15 +1,4 @@
-/* Public pages: landing, log in / create account, ledger background, photo slots. Uses tokens from styles.css. */
-
-/* ---- Ledger background ---- */
-.ledger-bg { position: fixed; inset: 0; z-index: 0; pointer-events: none; }
-.ledger-bg-wash { position: absolute; inset: 0;
-  background:
-    radial-gradient(70vw 60vh at 12% 0%, rgba(122, 31, 43, .075), transparent 60%),
-    radial-gradient(55vw 50vh at 100% 70%, rgba(201, 162, 39, .10), transparent 60%); }
-.ledger-bg canvas { position: absolute; inset: 0; width: 100%; height: 100%;
-  -webkit-mask-image: radial-gradient(90% 85% at 50% 40%, #000 45%, transparent 100%);
-          mask-image: radial-gradient(90% 85% at 50% 40%, #000 45%, transparent 100%); }
-.ledger-bg-calm .ledger-bg-wash { opacity: .7; }
+/* Public pages: landing, log in / create account, photo slots. Uses tokens from styles.css. */
 
 /* ---- Buttons (public pages) ---- */
 .btn-primary, .btn-ghost { display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: var(--tap); padding: 10px 18px; border-radius: 999px; font-weight: 700; font-size: 15px; letter-spacing: -.005em; text-decoration: none; cursor: pointer;
@@ -21,6 +10,8 @@ html[data-theme="vivid"] .btn-primary:hover svg:last-child { transform: translat
 .btn-ghost { border: 1px solid var(--border-strong); background: var(--float-surface); color: var(--maroon-800); backdrop-filter: var(--float-blur); -webkit-backdrop-filter: var(--float-blur); }
 .btn-ghost:hover { background: var(--surface); border-color: var(--maroon-700); color: var(--maroon-900); transform: translateY(var(--btn-lift)); }
 .btn-primary:active, .btn-ghost:active { transform: translateY(0); }
+/* The buttons set their own shadow, so the focus ring is put back on top of it. */
+.btn-primary:focus-visible, .btn-ghost:focus-visible { box-shadow: var(--focus); }
 .btn-lg { min-height: 52px; padding: 12px 24px; font-size: 16px; }
 
 /* ---- Landing layout ---- */

@@ -1,14 +1,42 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useState } from 'react';
 import { Pill, LoadingCard, Wordmark } from './components/ui.jsx';
 import { useEmailMode, api, post } from './lib/api.js';
 import { ROLE_LABELS } from './lib/format.js';
 import { useHashRoute, USER_PAGES, navGroupsFor } from './lib/navigation.js';
-import { VerifyPage, ResetPasswordPage, ConfirmEmailPage, AuthPage, MfaCard, PrivacyNotice } from './pages/public.jsx';
-import { Landing } from './pages/landing.jsx';
 import { AppShell } from './components/AppShell.jsx';
-import { StaffPage } from './pages/staff/index.jsx';
-import { UserArea } from './pages/user/overview.jsx';
-import { PublicNewsPage, SignedInNewsPage } from './pages/news.jsx';
+
+// Each area loads only when it is first needed: the landing page (with its animation library), the sign-in and
+// email pages, the User area, the Staff and Super Admin tools, and the News pages.
+// Each page's code loads on its first visit. If that fails because a newer version was deployed while this tab was
+// open (the old files are gone), reload once to pick up the new version. A second failure reaches the error screen.
+const RELOAD_KEY = 'sr-page-reload';
+function loadPage(load) {
+  return load().then((module) => {
+    try { sessionStorage.removeItem(RELOAD_KEY); } catch { /* storage unavailable */ }
+    return module;
+  }, (error) => {
+    let reloadedAlready = true;
+    try { reloadedAlready = sessionStorage.getItem(RELOAD_KEY) === '1'; if (!reloadedAlready) sessionStorage.setItem(RELOAD_KEY, '1'); } catch { /* storage unavailable: don't risk a reload loop */ }
+    if (reloadedAlready) throw error;
+    window.location.reload();
+    return new Promise(() => {}); // keep showing "Loading…" until the reload
+  });
+}
+const lazyNamed = (load, name) => lazy(() => loadPage(load).then((module) => ({ default: module[name] })));
+const publicPages = () => import('./pages/public.jsx');
+const newsPages = () => import('./pages/news.jsx');
+const VerifyPage = lazyNamed(publicPages, 'VerifyPage');
+const ResetPasswordPage = lazyNamed(publicPages, 'ResetPasswordPage');
+const ConfirmEmailPage = lazyNamed(publicPages, 'ConfirmEmailPage');
+const AuthPage = lazyNamed(publicPages, 'AuthPage');
+const MfaCard = lazyNamed(publicPages, 'MfaCard');
+const PrivacyNotice = lazyNamed(publicPages, 'PrivacyNotice');
+const Landing = lazyNamed(() => import('./pages/landing.jsx'), 'Landing');
+const StaffPage = lazyNamed(() => import('./pages/staff/index.jsx'), 'StaffPage');
+const UserArea = lazyNamed(() => import('./pages/user/overview.jsx'), 'UserArea');
+const PublicNewsPage = lazyNamed(newsPages, 'PublicNewsPage');
+const SignedInNewsPage = lazyNamed(newsPages, 'SignedInNewsPage');
+const pageLoading = <LoadingCard label="Loading…" />;
 
 export function AppHeader({ user, onLogout, menuOpen, onToggleMenu, emailMode }) {
   return (
@@ -122,7 +150,7 @@ export function App() {
     <>
       <a className="skip-link" href="#main">Skip to content</a>
       <AppHeader user={null} emailMode={emailMode} />
-      <main id="main" className="shell">{children}</main>
+      <main id="main" className="shell"><Suspense fallback={pageLoading}>{children}</Suspense></main>
       <AppFooter />
       {toast}
     </>
@@ -138,11 +166,13 @@ export function App() {
     const authMode = route === 'register' ? 'register' : route === 'login' ? 'login' : null;
     return (
       <>
+        <Suspense fallback={<main id="main" className="shell">{pageLoading}</main>}>
         {authMode
           ? <main id="main"><AuthPage mode={authMode} onAuth={onAuth} setMessage={setMessage} navigate={navigate} /></main>
           : route === 'news' || route.startsWith('news/')
             ? <PublicNewsPage route={route} navigate={navigate} />
             : <Landing navigate={navigate} />}
+        </Suspense>
         {toast}
       </>
     );
@@ -151,7 +181,7 @@ export function App() {
     <>
       <a className="skip-link" href="#main">Skip to content</a>
       <AppHeader user={user} onLogout={logout} emailMode={emailMode} />
-      <main id="main" className="shell"><MfaCard user={user} setUser={setUser} onLogout={logout} emailMode={emailMode} /></main>
+      <main id="main" className="shell"><Suspense fallback={pageLoading}><MfaCard user={user} setUser={setUser} onLogout={logout} emailMode={emailMode} /></Suspense></main>
       <AppFooter />
       {toast}
     </>
@@ -167,11 +197,13 @@ export function App() {
           <h1 id="page-title" tabIndex={-1}>{title}</h1>
           {(isUserPage || current.key === 'staff/access') && current.subtitle ? <p className="subtitle">{current.subtitle}</p> : null}
         </div>
+        <Suspense fallback={pageLoading}>
         {current.key === 'news'
           ? <SignedInNewsPage route={route} />
           : isUserPage
           ? <UserArea user={user} page={current.key} navigate={navigate} setMessage={setMessage} showLoginPrompt={justLoggedIn} onLoginPromptShown={() => setJustLoggedIn(false)} />
           : <div className="staff-page"><StaffPage page={current.key} user={user} setUser={setUser} setMessage={setMessage} /></div>}
+        </Suspense>
       </AppShell>
       {toast}
     </>

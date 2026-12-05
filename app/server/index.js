@@ -1759,6 +1759,13 @@ app.post('/api/staff/file-requests/:id/reassign', requireDb, requireAuth, requir
   return 'Request reassigned.';
 }));
 
+/** A YYYY-MM-DD day as people read it in messages, such as "Thu, Dec 17, 2026". */
+function readableDay(day) {
+  const ymd = day instanceof Date ? day.toISOString().slice(0, 10) : String(day).slice(0, 10);
+  const date = new Date(`${ymd}T00:00:00Z`);
+  return Number.isNaN(date.getTime()) ? String(day) : new Intl.DateTimeFormat('en-US', { timeZone: 'UTC', weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' }).format(date);
+}
+
 app.post('/api/staff/file-requests/:id/ready', ...staffFile, fileAction(async (client, row, req) => {
   requireClaimer(row, req.user);
   if (!PAYMENT_OK.includes(row.payment_status)) throw new HttpError(409, `Confirm the payment first (${PAYMENT_STATUS_LABELS[row.payment_status] || row.payment_status}).`);
@@ -1768,7 +1775,7 @@ app.post('/api/staff/file-requests/:id/ready', ...staffFile, fileAction(async (c
   await client.query("update public.file_requests set status = 'ready_for_pickup', pickup_date = $2, ready_at = now(), handled_by = $3, updated_at = now() where id = $1", [row.id, pickupDate, req.user.id]);
   await fileEvent(client, row.id, req.user.id, 'ready_for_pickup', { from: 'ongoing', to: 'ready_for_pickup', pickupDate });
   await audit(client, { actorUserId: req.user.id, action: 'file_request_ready', targetType: 'file_request', targetId: row.id, metadata: { pickupDate } });
-  return `Marked Ready for Pickup from ${pickupDate}.`;
+  return `Marked Ready for Pickup from ${readableDay(pickupDate)}.`;
 }));
 
 app.post('/api/staff/file-requests/:id/pickup-date', ...staffFile, fileAction(async (client, row, req) => {
@@ -1836,7 +1843,7 @@ app.post('/api/staff/file-requests/:id/payment/confirm', ...staffFile, fileActio
   await client.query("update public.file_requests set payment_status = 'confirmed', payment_confirmed_at = now(), payment_confirmed_by = $2, payment_note = null, estimated_ready_date = $3, updated_at = now() where id = $1", [row.id, req.user.id, estimated]);
   await fileEvent(client, row.id, req.user.id, 'payment_confirmed');
   await audit(client, { actorUserId: req.user.id, action: 'file_payment_confirmed', targetType: 'file_request', targetId: row.id, metadata: { amount: Number(row.fee_amount) } });
-  return `Payment confirmed. Estimated ready by ${estimated}.`;
+  return `Payment confirmed. Estimated ready by ${readableDay(estimated)}.`;
 }));
 
 app.post('/api/staff/file-requests/:id/payment/reject', ...staffFile, fileAction(async (client, row, req) => {

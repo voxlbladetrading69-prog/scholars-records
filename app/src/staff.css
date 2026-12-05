@@ -16,6 +16,9 @@
 .stat-card-count { font-family: var(--font-heading); font-size: 26px; line-height: 1.1; font-variant-numeric: tabular-nums; color: var(--text); }
 .stat-card-label { color: var(--text-2); font-size: 14px; }
 .stat-card[aria-pressed="true"] { border-color: var(--maroon-700); background: var(--maroon-50); box-shadow: inset 0 0 0 1px var(--maroon-700); }
+/* The cards set their own shadow, so the focus ring is put back explicitly. */
+.stat-card:focus-visible { box-shadow: var(--focus); }
+.stat-card[aria-pressed="true"]:focus-visible { box-shadow: inset 0 0 0 1px var(--maroon-700), var(--focus); }
 .stat-card[aria-pressed="true"] .stat-card-count { color: var(--maroon-800); }
 .stat-card.tone-warn .stat-card-count { color: var(--warn-fg); }
 .stat-card.tone-bad .stat-card-count { color: var(--bad-fg); }
@@ -33,6 +36,7 @@
 .queue-table tbody tr:hover td { background: var(--maroon-50); }
 .queue-open { min-height: 36px; padding: 4px 6px; margin: -4px -6px; border: 0; background: none; color: var(--maroon-800); font-weight: 700; font-variant-numeric: tabular-nums; white-space: nowrap; text-decoration: underline; text-decoration-color: transparent; text-underline-offset: 3px; box-shadow: none; }
 .queue-open:hover { background: none; text-decoration-color: currentColor; }
+.queue-open:focus-visible { box-shadow: var(--focus); }
 .queue-table time { color: var(--text-2); white-space: nowrap; }
 .queue-sub { display: block; color: var(--muted); font-size: 13.5px; }
 
@@ -103,7 +107,7 @@ fieldset.settings-section legend { float: left; width: 100%; margin-bottom: 6px;
 .settings-save label { max-width: 420px; }
 .settings-panel > .inset { margin-top: 20px; }
 .staff-list .list-row > .button-row { flex-wrap: nowrap; flex-shrink: 0; }
-@media (max-width: 700px) { .staff-list .list-row { flex-wrap: wrap; } .staff-list .list-row > .button-row { flex-wrap: wrap; } }
+@media (max-width: 700px) { .staff-list .list-row { flex-wrap: wrap; } .staff-list .list-row > .button-row { flex-wrap: wrap; flex-shrink: 1; max-width: 100%; } }
 
 /* View tabs inside a queue may wrap their text on phones instead of widening the page. */
 .queue-tools > .view-switcher { min-width: 0; max-width: 100%; }

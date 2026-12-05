@@ -344,6 +344,19 @@ Plan revised to use the design skills at every step (`UI Redesign Brief.md`, sec
 - **Live demo posts (December 6):** after migration 014 was run, the demo posts were added to the live database through the API as Nina: the homecoming event (pinned, with a cover), news with a cover, study abroad with a cover, and a members-only job post. The two existing notices became public office notices. Nothing was deleted. The live Vercel site shows them in the new layout only after this code is pushed and deployed.
 - **Photos:** the user is fine with school branding in the photos (December 6). The hero is now the "Welcome Home" building (`photos/next images/h.jpg`). The office hours section uses "empty library" (`photos/next images/empty library.jpg`, no people, no watermark) until a photo of the office counter turns up. Its alt text says it is the library.
 
+## UI redesign, day 7: accessibility, code splitting, end-to-end check (December 6)
+
+- **Code splitting:** each page group (landing, log in / create account and email links, News, User area, Staff and Super Admin) now loads on first visit (`React.lazy` in `App.jsx`). In a production build the first download drops from 676 KB to 191 KB (63 KB gzipped). Local builds look bigger because `app/.env` sets `NODE_ENV=development`, which bundles the development React; Vercel builds use production React.
+- **Fixed because of the split:**
+  - The ledger background's styles lived in `landing.css`, so a signed-in page opened directly (such as Record Lookup after a reload) put the page content into the 268px menu column. The styles moved to `ledger.css`, loaded with the background component.
+  - A tab left open across a new deploy asks for page files that no longer exist, which gave a blank page. The app now reloads once to pick up the new version; if that fails too, it shows "We couldn’t load Scholars Records" with Try again, never a blank page.
+- **Accessibility sweep (axe-core, WCAG 2.2 AA and best practice):** every page, both looks, at 1024px and 375px, signed out and as a User, Staff (Rhea, Nina) and the Super Admin, including the sign-in code step and the email-link pages. 0 violations and no sideways scrolling after these fixes:
+  - The email-link pages (verify email, reset password, confirm email change) and the sign-in code card had no h1. Their titles are now h1 at card size (`.card-title`).
+  - Staff Accounts on phones: the row buttons were 4px wider than the screen; they now wrap.
+- **Keyboard focus:** every control on every page was focused and checked for a visible ring (about 1,100 controls, both looks). Fixed: the landing buttons, the Staff stat cards, the "Open" links in Staff queues and the selected view tabs had their own shadow, which hid the focus ring. Reduced motion is handled in code (Classic by default, motion off, transitions off); the OS setting could not be simulated in the test browser.
+- **End-to-end on the local test database (production build):** a new synthetic user signed up, confirmed the email from the Dev Outbox, filled the record wizard and submitted it; Rhea approved it; the user requested a Transcript of Records; Felix claimed it and set a fee ("Mark Ready for Pickup" stays disabled until payment); the user sent an official receipt number; Felix confirmed the payment and marked it Ready for Pickup with a Pickup Date. All steps worked.
+- **Message fix:** "Payment confirmed. Estimated ready by …" and "Marked Ready for Pickup from …" showed raw dates (2026-12-17). They now read "Thu, Dec 17, 2026".
+
 ## Deferred (decided December 4; do before handling real alumni data at scale)
 
 - **Own email domain:** Gmail SMTP works, but a school or own domain (with SPF/DKIM) would keep messages out of spam and look more official.

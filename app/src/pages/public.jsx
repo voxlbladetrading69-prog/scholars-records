@@ -140,7 +140,7 @@ export function VerifyPage({ onAuth }) {
   return (
     <section className="card centered">
       <p className="detail-kind">Email confirmation</p>
-      <h2>{status}</h2>
+      <h1 className="card-title">{status}</h1>
       <a className="link-button" href="/">Continue to Scholars Records</a>
     </section>
   );
@@ -159,7 +159,7 @@ export function ResetPasswordPage() {
   return (
     <section className="card auth-card">
       <p className="detail-kind">Account recovery</p>
-      <h2>Choose a new password</h2>
+      <h1 className="card-title">Choose a new password</h1>
       {status && <p className="message">{status}</p>}
       {!done && (
         <form onSubmit={submit} className="form">
@@ -186,7 +186,7 @@ export function ConfirmEmailPage() {
   return (
     <section className="card narrow">
       <p className="detail-kind">Email change</p>
-      <h2>{state.busy ? 'Confirming your new email…' : state.ok ? 'Email changed' : 'Could not change your email'}</h2>
+      <h1 className="card-title">{state.busy ? 'Confirming your new email…' : state.ok ? 'Email changed' : 'Could not change your email'}</h1>
       {!state.busy && <p className={state.ok ? 'message' : 'message message-bad'}>{state.message}</p>}
       {!state.busy && <a href="/">Go to Scholars Records</a>}
     </section>
@@ -332,7 +332,7 @@ export function MfaCard({ user, setUser, onLogout, emailMode }) {
   return (
     <section className="card auth-card mfa-card" aria-labelledby="mfa-title">
       <p className="detail-kind">Staff sign-in</p>
-      <h2 id="mfa-title">Enter your sign-in code</h2>
+      <h1 id="mfa-title" className="card-title">Enter your sign-in code</h1>
       <p>Because your account can see other people's records, we also check a code sent to <strong>{user.email}</strong>. It works for 10 minutes.</p>
       {simulated && <p className="muted">Email is simulated here: the code is in the Dev Outbox, and it is always 123456.</p>}
       <form onSubmit={submit} noValidate>
