@@ -100,7 +100,7 @@ Run these in Supabase SQL Editor, in order:
 12. `app/db/migrations/012_hours_closures_fees.sql` — executed December 5 on the live database. Office hours per weekday with breaks (set to the Registrar's published hours), `office_closure_days.kind` for partial-day closures, file request fee and payment-proof columns, `estimated_ready_date`, and the settings `processing_days`, `file_request_fees`, `payment_instructions`, `payment_url`.
 13. `app/db/migrations/013_staff_mfa_email.sql` — executed December 5 on the live database. MFA columns on `auth_sessions`: `mfa_verified_at`, `mfa_code_hash`, `mfa_code_expires_at`, `mfa_attempts`, `mfa_sent_at`.
 
-**December 4: the database was reset for production.** The development data (all synthetic) was erased with `app/db/reset-database.sql`, the bucket was emptied, and `app/scripts/setup-database.mjs` rebuilt it from migrations 001–010. This Supabase project is now the live database: do not run the automated tests or the demo seed against it. A separate free project is needed for further development and testing. The first audit entry is a `reset_check` row from the post-reset check that the audit log refuses deletes.
+**December 4: the database was reset for production.** The development data (all synthetic) was erased with `app/db/reset-database.sql`, the bucket was emptied, and `app/scripts/setup-database.mjs` rebuilt it from migrations 001–010. This Supabase project is now the live database: do not run the automated tests against it. (The demo seed was run on it on December 5 for the demo; see "Live demo data".) A separate free project is needed for further development and testing. The first audit entry is a `reset_check` row from the post-reset check that the audit log refuses deletes.
 
 Migrations are additive. Future migrations continue with the next number.
 
@@ -152,6 +152,17 @@ The look changed; features and rules did not. Chosen by the user from three dire
 - **Everywhere:** skeleton loading cards instead of bare "Loading…" text. The side menu scrolls on its own on long pages. Every checkbox and radio row is a 44px target. On phones under 420px the Menu button is icon-only (still labelled for screen readers), and the office-hours editor stacks its time fields.
 - **Checked** on the throwaway local database at 375px across 11 pages: no text under 4.5:1 contrast, no tap target under 44px, no horizontal scrolling.
 - **Simpler Staff filters:** one shared `ViewSwitcher` for File Requests, Account Requests, Announcements and Closure Days. File Requests' nine views are grouped under labels (Queue, Payments, Yours, History) with counts. On phones, any filter with more than four choices becomes one labelled dropdown (grouped the same way) instead of five rows of wrapped buttons; shorter filters share one even row. Checked at desktop and 375px, and with the keyboard.
+
+## Live demo data (December 5)
+
+The user needs a working site and demo soon, and chose to **seed the live site with synthetic demo data**. This reverses the earlier "no demo seed on the live database" note, for the demo only.
+
+- `scripts/seed-demo.mjs` updated for MFA (Staff log in with the code from the Dev Outbox), the confidentiality notice (demo Staff start with it acknowledged), and fees (Staff set fees, requesters send synthetic receipts, Staff confirm). It never changes System Settings. Seeding a non-local database needs `--live`.
+- **Demo Staff use `+demo-` Gmail aliases** of the Super Admin's address (`DEMO_STAFF_EMAIL`), so their live sign-in codes reach the owner's inbox. Demo Users keep `@scholars-demo.test` (no code needed).
+- `scripts/cleanup-test-data.mjs --demo` now also removes `+demo-` alias accounts, the demo Staff's announcements and closure days, and returns any request a demo Staff member had claimed to Pending (deleting the claimer used to break the "ongoing needs a claimer" rule, so the clean-up failed). Needs `--live` for a non-local database. Tested on a throwaway database: seed, refuse re-seed, report, apply (everything removed), seed again.
+- **Seeded live December 5** through the local dev API (simulated email, so no real email was sent): 3 Staff, 9 Users, 9 account requests, 5 file requests, 3 announcements, 3 closure days, 1 synthetic document. The seed's own sessions were closed afterwards.
+- **Demo guide:** `DEMO.md` (accounts, what each shows, a 10-minute walkthrough, reset commands).
+- **Reset after the demo:** `node scripts/cleanup-test-data.mjs --demo --live --apply` from `app/`.
 
 ## MFA for Staff and the Super Admin by emailed code (December 5)
 

@@ -4,10 +4,14 @@
 //   npm.cmd run dev            (in another terminal; the seed talks to the running API)
 //   node scripts/seed-demo.mjs
 //
-// Every demo account uses an @scholars-demo.test address and the password in DEMO_PASSWORD below.
+// Demo Users get @scholars-demo.test addresses. Demo Staff need a sign-in code by email at every login (MFA),
+// so they get "+demo-" aliases of a mailbox you control (default: SUPER_ADMIN_EMAIL, e.g. you+demo-rhea@gmail.com;
+// override with DEMO_STAFF_EMAIL). Gmail delivers those aliases to your own inbox. All use DEMO_PASSWORD below.
 // Requests are made through the API, so reference numbers, timelines, and audit entries are real.
 // The only direct database write is giving the demo Staff accounts their role: the Super Admin is
 // the bootstrap account from SUPER_ADMIN_EMAIL, and the seed never creates or uses one.
+// The API must run with EMAIL_MODE=simulated (the seed reads codes and links from the Dev Outbox).
+// If DATABASE_URL is not a local database, add --live to confirm you mean to seed it.
 // The seed runs once; remove the demo accounts with `node scripts/cleanup-test-data.mjs --demo --apply`.
 import 'dotenv/config';
 import fs from 'node:fs/promises';
@@ -19,10 +23,22 @@ export const DEMO_PASSWORD = 'Demo-Records-2026!';
 const PNG = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.from('synthetic demo document')]);
 
 if (process.env.NODE_ENV === 'production') { console.error('The demo seed is for development only.'); process.exit(1); }
+const isLocalDb = /@(127\.0\.0\.1|localhost)[:/]/.test(process.env.DATABASE_URL || '');
+if (!isLocalDb && !process.argv.includes('--live')) { console.error('DATABASE_URL is not a local database. Add --live if you really mean to seed it.'); process.exit(1); }
+const staffBase = (process.env.DEMO_STAFF_EMAIL || process.env.SUPER_ADMIN_EMAIL || '').trim().toLowerCase();
+if (!/^[^@+\s]+@[^@\s]+$/.test(staffBase)) { console.error('Set DEMO_STAFF_EMAIL (or SUPER_ADMIN_EMAIL) to a mailbox you control, without a "+".'); process.exit(1); }
+const staffEmail = (handle) => staffBase.replace('@', `+demo-${handle}@`);
 const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL, ssl: { rejectUnauthorized: false } });
 
+async function outboxEntry(email, type) {
+  const outbox = JSON.parse(await fs.readFile('data/dev-outbox.json', 'utf8'));
+  const entry = outbox.find((item) => item.to === email && item.type === type);
+  if (!entry) throw new Error(`No ${type} email for ${email} in the Dev Outbox. Is the API running with EMAIL_MODE=simulated?`);
+  return entry;
+}
+
 class Person {
-  constructor(handle, firstName, lastName) { this.email = `${handle}@${DEMO_DOMAIN}`; this.firstName = firstName; this.lastName = lastName; this.cookie = ''; }
+  constructor(handle, firstName, lastName, email) { this.email = email || `${handle}@${DEMO_DOMAIN}`; this.firstName = firstName; this.lastName = lastName; this.cookie = ''; }
   async call(method, path, body, headers = {}) {
     const raw = Buffer.isBuffer(body);
     const res = await fetch(API + path, {
@@ -40,12 +56,15 @@ class Person {
   get(path) { return this.call('GET', path); }
   async register() {
     await this.post('/auth/register', { email: this.email, password: DEMO_PASSWORD, firstName: this.firstName, lastName: this.lastName, consentAccepted: true });
-    const outbox = JSON.parse(await fs.readFile('data/dev-outbox.json', 'utf8'));
-    const token = new URL(outbox.find((entry) => entry.to === this.email && entry.type === 'email_verification').link).searchParams.get('token');
+    const token = new URL((await outboxEntry(this.email, 'email_verification')).link).searchParams.get('token');
     this.id = (await this.post('/auth/verify-email', { token })).user.id;
     return this;
   }
-  login() { return this.post('/auth/login', { email: this.email, password: DEMO_PASSWORD }); }
+  async login() {
+    const data = await this.post('/auth/login', { email: this.email, password: DEMO_PASSWORD });
+    if (data.user.mfaPending) await this.post('/auth/mfa/verify', { code: (await outboxEntry(this.email, 'mfa_code')).code });
+    return data;
+  }
   upload(purpose, documentType) { return this.call('POST', '/records/me/documents', PNG, { 'Content-Type': 'image/png', 'X-Document-Type': documentType, 'X-Filename': `demo-${documentType}.png`, 'X-Document-Purpose': purpose }); }
   record(extra = {}) {
     return { firstName: this.firstName, lastName: this.lastName, dateOfBirth: '1998-03-14', studentAlumniId: `DEMO-${this.lastName.toUpperCase()}-0001`, academicStatus: 'alumnus', collegeDepartmentProgram: 'BS Information Technology', yearAdmitted: 2015, graduationYear: 2019, mobileNumber: '0917 000 0000', currentAddress: 'Synthetic Street, Demo City', ...extra };
@@ -64,12 +83,13 @@ const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Manila' }).form
 async function makeStaff(person, permissions, title) {
   const columns = ['account_requests', 'document_access', 'record_lookup', 'record_edit', 'file_requests', 'announcements', 'closure_days', 'audit_view'];
   await pool.query("update public.users set role = 'staff', updated_at = now() where id = $1 and role = 'user'", [person.id]);
-  await pool.query(`insert into public.staff_assignments (user_id, position_title, ${columns.join(', ')}) values ($1, $2, ${columns.map((_, i) => `$${i + 3}`).join(', ')})`, [person.id, title, ...columns.map((c) => Boolean(permissions[c]))]);
+  // The demo Staff start with the confidentiality notice acknowledged, so their tools open straight away.
+  await pool.query(`insert into public.staff_assignments (user_id, position_title, confidentiality_acknowledged_at, ${columns.join(', ')}) values ($1, $2, now(), ${columns.map((_, i) => `$${i + 3}`).join(', ')})`, [person.id, title, ...columns.map((c) => Boolean(permissions[c]))]);
   await pool.query("insert into public.audit_logs (action, target_type, target_id, metadata) values ('staff_role_assigned', 'user', $1, $2)", [person.id, JSON.stringify({ source: 'demo_seed', permissions })]);
   await person.login();
 }
 
-const existing = await pool.query('select count(*)::int as n from public.users where email like $1', [`%@${DEMO_DOMAIN}`]);
+const existing = await pool.query("select count(*)::int as n from public.users where email like $1 or email like '%+demo-%@%'", [`%@${DEMO_DOMAIN}`]);
 if (existing.rows[0].n) {
   console.log(`Demo data is already seeded (${existing.rows[0].n} accounts). To start over: node scripts/cleanup-test-data.mjs --demo --apply`);
   await pool.end();
@@ -78,9 +98,9 @@ if (existing.rows[0].n) {
 await fetch(`${API}/health`).catch(() => { console.error(`The API is not running at ${API}. Start it with npm.cmd run dev.`); process.exit(1); });
 
 console.log('Creating demo Staff…');
-const rhea = await new Person('rhea.registrar', 'Rhea', 'Registrar').register();
-const felix = await new Person('felix.files', 'Felix', 'Filer').register();
-const nina = await new Person('nina.notices', 'Nina', 'Notices').register();
+const rhea = await new Person('rhea.registrar', 'Rhea', 'Registrar', staffEmail('rhea')).register();
+const felix = await new Person('felix.files', 'Felix', 'Filer', staffEmail('felix')).register();
+const nina = await new Person('nina.notices', 'Nina', 'Notices', staffEmail('nina')).register();
 await makeStaff(rhea, { account_requests: true, document_access: true, record_lookup: true, record_edit: true, file_requests: true, audit_view: true }, 'Records Officer');
 await makeStaff(felix, { file_requests: true, record_lookup: true }, 'Releasing Clerk');
 await makeStaff(nina, { announcements: true, closure_days: true }, 'Office Coordinator');
@@ -116,16 +136,31 @@ await rhea.post(`/staff/account-requests/${paoloRequest.id}/decision`, { decisio
 await liza.put('/records/me', { firstName: 'Liza', lastName: 'Mendoza', collegeDepartmentProgram: 'BS Psychology' });
 
 console.log('Creating file requests…');
+// Fees: the seed never changes System Settings. Whatever the fee setting, it brings each request to the payment
+// state it needs: Staff set the fee if needed, the requester sends a (synthetic) receipt, Staff confirm it.
+let receipt = 1000;
+const paymentStatus = async (id) => (await pool.query('select payment_status from public.file_requests where id = $1', [id])).rows[0].payment_status;
+async function feeAndReceipt(staff, owner, request, amount, { confirm = true } = {}) {
+  if (await paymentStatus(request.id) === 'awaiting_assessment') await staff.post(`/staff/file-requests/${request.id}/fee`, { amount });
+  if (await paymentStatus(request.id) === 'awaiting_payment') {
+    await owner.post(`/file-requests/${request.id}/payment`, { reference: `OR-DEMO-${receipt++}`, paidOn: today });
+    if (confirm) await staff.post(`/staff/file-requests/${request.id}/payment/confirm`);
+  }
+}
 const meta = await maria.get('/file-requests/meta');
 const pickup = nextOfficeDay(addDays(today, 3), meta.closedDates || []);
 const transcript = (await maria.post('/file-requests', { requestType: 'transcript', copies: 2, purpose: 'Employment application' })).request;
 await felix.post(`/staff/file-requests/${transcript.id}/claim`);
+await feeAndReceipt(felix, maria, transcript, 300);
 await felix.post(`/staff/file-requests/${transcript.id}/ready`, { pickupDate: pickup });
 const certificate = (await maria.post('/file-requests', { requestType: 'certificate_of_graduation', copies: 1, purpose: 'Board exam requirement' })).request;
 await rhea.post(`/staff/file-requests/${certificate.id}/claim`);
+await feeAndReceipt(rhea, maria, certificate, 150);
 await rhea.post(`/staff/file-requests/${certificate.id}/ready`, { pickupDate: pickup });
 await felix.post(`/staff/file-requests/${certificate.id}/release`);
-await grace.post('/file-requests', { requestType: 'transcript', copies: 1, purpose: 'Graduate school application' });
+// Grace's transcript waits for Staff to confirm her receipt ("Payments to confirm").
+const graceTranscript = (await grace.post('/file-requests', { requestType: 'transcript', copies: 1, purpose: 'Graduate school application' })).request;
+await feeAndReceipt(felix, grace, graceTranscript, 150, { confirm: false });
 const graceOther = (await grace.post('/file-requests', { requestType: 'other', description: 'Certified true copy of course descriptions', purpose: 'Credit transfer' })).request;
 await felix.post(`/staff/file-requests/${graceOther.id}/claim`);
 const teresaCert = (await teresa.post('/file-requests', { requestType: 'certificate_of_graduation', copies: 1 })).request;
@@ -154,5 +189,6 @@ await nina.post(`/staff/closure-days/${reduced.id}/publish`);
 await nina.post('/staff/closure-days', { title: 'Draft: year-end inventory', startDate: nextOfficeDay(addDays(today, 40)), endDate: nextOfficeDay(addDays(today, 40)) });
 
 await pool.end();
-console.log(`\nDone. ${3} Staff and ${9} Users created at @${DEMO_DOMAIN}; all use the password in scripts/seed-demo.mjs (DEMO_PASSWORD).`);
+console.log(`\nDone. 3 Staff (${[rhea, felix, nina].map((p) => p.email).join(', ')}) and 9 Users at @${DEMO_DOMAIN}.`);
+console.log('All use the password in scripts/seed-demo.mjs (DEMO_PASSWORD). Staff sign-in codes go to the Staff aliases, so to your inbox.');
 console.log('Log in as the Super Admin (SUPER_ADMIN_EMAIL) for Staff Accounts, the audit log, and System Settings.');
